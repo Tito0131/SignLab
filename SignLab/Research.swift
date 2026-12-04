@@ -13,6 +13,22 @@ struct CertificateSummary: Codable {
     let sha256: String?
     let localTrust: String
     let metadataStatus: String
+    var offlineChain: OfflineChainSummary? = nil
+}
+
+struct ChainMember: Codable {
+    let issuer: String?
+    let notBefore: Date?
+    let notAfter: Date?
+    let sha256: String?
+}
+
+struct OfflineChainSummary: Codable {
+    let trusted: Bool
+    let errorDomain: String?
+    let errorCode: Int?
+    let evaluatedCertificateCount: Int
+    let members: [ChainMember]
 }
 
 // All inspection is read-only. A certificate being locally trusted does not
@@ -25,17 +41,34 @@ enum CertificateInspector {
         fingerprint = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         #endif
         var trustStatus = "Offline certificate trust not evaluated"
+        var chain: OfflineChainSummary? = nil
         #if canImport(Security)
         if let cert = SecCertificateCreateWithData(nil, data as CFData) {
             var trust: SecTrust?
             if SecTrustCreateWithCertificates(cert, SecPolicyCreateBasicX509(), &trust) == errSecSuccess,
                let trust = trust, SecTrustSetNetworkFetchAllowed(trust, false) == errSecSuccess {
-                trustStatus = SecTrustEvaluateWithError(trust, nil) ? "Trusted by local basic X.509 policy" : "Not established by local basic X.509 policy (chain may be incomplete)"
+                var failure: CFError?
+                let accepted = SecTrustEvaluateWithError(trust, &failure)
+                trustStatus = accepted ? "Trusted by local basic X.509 policy" : "Not established by local basic X.509 policy (chain may be incomplete)"
+                let evaluated = SecTrustCopyCertificateChain(trust) as? [SecCertificate] ?? []
+                let members = evaluated.prefix(16).map { member -> ChainMember in
+                    let der = SecCertificateCopyData(member) as Data
+                    let info = try? metadata(der)
+                    var hash: String? = nil
+                    #if canImport(CryptoKit)
+                    hash = SHA256.hash(data: der).map { String(format: "%02x", $0) }.joined()
+                    #endif
+                    return ChainMember(issuer: info?.2, notBefore: info?.0, notAfter: info?.1, sha256: hash)
+                }
+                chain = OfflineChainSummary(trusted: accepted,
+                    errorDomain: failure.map { CFErrorGetDomain($0) as String },
+                    errorCode: failure.map { CFErrorGetCode($0) },
+                    evaluatedCertificateCount: evaluated.count, members: members)
             }
         } else { trustStatus = "Invalid certificate encoding" }
         #endif
         return CertificateSummary(notBefore: parsed?.0, notAfter: parsed?.1, issuer: parsed?.2,
-            sha256: fingerprint, localTrust: trustStatus, metadataStatus: parsed == nil ? "Certificate metadata unavailable" : "Parsed X.509 metadata; not proof of signature validity")
+            sha256: fingerprint, localTrust: trustStatus, metadataStatus: parsed == nil ? "Certificate metadata unavailable" : "Parsed X.509 metadata; not proof of signature validity", offlineChain: chain)
     }
     static func metadata(_ data: Data) throws -> (Date, Date, String?) {
         guard data.count <= 1024 * 1024 else { throw ProfileError.tooLarge }
@@ -360,7 +393,7 @@ enum ResearchStore {
     static func importReport(_ data: Data) throws -> DiagnosticReport {
         guard data.count <= maxReportBytes else { throw ProfileError.tooLarge }
         let r = try decoder().decode(DiagnosticReport.self, from: data)
-        guard [1, 2, 3, 4].contains(r.schemaVersion), r.capturedAt.timeIntervalSince1970.isFinite else { throw ProfileError.invalid }
+        guard [1, 2, 3, 4, 5].contains(r.schemaVersion), r.capturedAt.timeIntervalSince1970.isFinite else { throw ProfileError.invalid }
         return r
     }
     static func adding(_ r: DiagnosticReport, to existing: [DiagnosticReport]) -> [DiagnosticReport] {
