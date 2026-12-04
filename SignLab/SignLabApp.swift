@@ -2,6 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
 import Darwin
+import UserNotifications
 
 @main struct SignLabApp: App {
     var body: some Scene { WindowGroup { Dashboard() } }
@@ -29,6 +30,9 @@ struct Dashboard: View {
     @State private var busy = false
     @State private var initialized = false
     @State private var confirmClear = false
+    @State private var reminderBusy = false
+    @State private var reminderStatus: ReminderStatus?
+    @AppStorage("SignLab.expiryReminders.enabled") private var remindersEnabled = false
     @AppStorage("SignLab.persistenceMarker.v1") private var persistenceMarker = ""
     @AppStorage("SignLab.persistenceMarkerDate.v1") private var persistenceMarkerTime = 0.0
     private var appVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown" }
@@ -48,12 +52,14 @@ struct Dashboard: View {
     var body: some View {
         NavigationStack {
             List {
+                healthSection
                 deviceSection
                 provisioningSection
                 certificateSection
                 signatureSection
                 renewalSection
                 lifecycleSection
+                reminderSection
                 researchSection
                 Section("Research limitations") {
                     Text("Read-only, offline diagnostics. No signing, renewal, device pairing or system modifications. Profile CMS authenticity and effective runtime entitlements are not verified. Exports include bundle IDs, profile UUIDs and fingerprints; review before sharing.").font(.footnote).foregroundStyle(.secondary)
@@ -370,6 +376,92 @@ struct Dashboard: View {
             }
         }
     }
+    private var healthSection: some View {
+        Section("Signing health — read-only") {
+            if let health = makeReport().signingHealth {
+                LabeledContent("Profile dates", value: health.profileDateStatus)
+                LabeledContent("Certificate chain", value: health.matchedCertificateTrust)
+                LabeledContent("Code-page consistency", value: health.codePageConsistency)
+                LabeledContent("XML entitlement values", value: health.entitlementValueConsistency)
+                LabeledContent("Local data marker", value: health.persistenceMarkerPresent ? "Present" : "Not created")
+                Text(health.note).font(.caption).foregroundStyle(.secondary)
+            } else { Text("Inspect SignLab to see its signing health.").font(.footnote) }
+        }
+    }
+    private var reminderSection: some View {
+        Section("Optional renewal reminders") {
+            Text("Local alerts 48, 24 and 2 hours before the installed SignLab profile expires. They do not renew or sign apps.").font(.footnote)
+            if remindersEnabled {
+                Button("Disable reminders", role: .destructive) { disableReminders() }.disabled(reminderBusy)
+                Button("Refresh scheduled reminders") { refreshReminders(requestPermission: true) }
+                    .disabled(reminderBusy || busy || profile?.source != "SignLab embedded profile")
+            } else {
+                Button("Enable renewal reminders") {
+                    remindersEnabled = true
+                    refreshReminders(requestPermission: true)
+                }.disabled(reminderBusy || busy || profile?.source != "SignLab embedded profile")
+            }
+            if reminderBusy { ProgressView() }
+            if let status = reminderStatus {
+                Text(status.status).font(.caption).foregroundStyle(.secondary)
+                ForEach(status.scheduled) { point in
+                    LabeledContent("\(point.hoursBefore) hours before", value: displayDate(point.scheduledAt))
+                }
+            }
+            Text("Notifications require permission and may be suppressed or delayed by iOS. Scheduling is based on actual profile dates, never simulated dates. Reinspect after renewal to update the schedule.").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+    private func disableReminders() {
+        remindersEnabled = false
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ReminderPlanner.identifiers)
+        reminderStatus = ReminderStatus(enabled: false, status: "Disabled", scheduled: [])
+    }
+    private func refreshReminders(requestPermission: Bool) {
+        guard remindersEnabled, !reminderBusy else { return }
+        guard let p = profile, p.source == "SignLab embedded profile" else {
+            reminderStatus = ReminderStatus(enabled: true, status: "Installed profile unavailable; no schedule refreshed.", scheduled: [])
+            return
+        }
+        reminderBusy = true
+        Task { @MainActor in
+            defer { reminderBusy = false }
+            let center = UNUserNotificationCenter.current()
+            center.removePendingNotificationRequests(withIdentifiers: ReminderPlanner.identifiers)
+            do {
+                var settings = await center.notificationSettings()
+                if requestPermission && settings.authorizationStatus == .notDetermined {
+                    _ = try await center.requestAuthorization(options: [.alert, .sound])
+                    settings = await center.notificationSettings()
+                }
+                guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional || settings.authorizationStatus == .ephemeral else {
+                    reminderStatus = ReminderStatus(enabled: true, status: "Notification permission not granted. Enable notifications in iOS Settings.", scheduled: [])
+                    return
+                }
+                var scheduled: [ReminderPoint] = []
+                var failures = 0
+                for point in ReminderPlanner.plan(p, at: Date()) {
+                    let remaining = point.scheduledAt.timeIntervalSinceNow
+                    guard remaining >= 1 else { continue }
+                    let content = UNMutableNotificationContent()
+                    content.title = "SignLab renewal reminder"
+                    content.body = "Your SignLab provisioning profile expires in approximately \(point.hoursBefore) hours. Renew using your normal signing workflow."
+                    content.sound = .default
+                    let trigger = UNTimeIntervalNotificationTrigger(timeInterval: remaining, repeats: false)
+                    do {
+                        try await center.add(UNNotificationRequest(identifier: point.id, content: content, trigger: trigger))
+                        scheduled.append(point)
+                    } catch { failures += 1 }
+                }
+                let pending = Set(await center.pendingNotificationRequests().map(\.identifier))
+                let verified = scheduled.filter { pending.contains($0.id) }
+                failures += scheduled.count - verified.count
+                let message = failures > 0 ? "Scheduled \(verified.count); \(failures) could not be confirmed." : verified.isEmpty ? "No future reminder thresholds remain." : "Confirmed \(verified.count) pending local reminders."
+                reminderStatus = ReminderStatus(enabled: true, status: message, scheduled: verified)
+            } catch {
+                reminderStatus = ReminderStatus(enabled: true, status: "Notification setup failed.", scheduled: [])
+            }
+        }
+    }
     private var lifecycleSection: some View {
         Section("Authorization lifecycle research") {
             if let lifecycle = LifecycleInspector.inspect(profile, at: Date()) {
@@ -470,6 +562,7 @@ struct Dashboard: View {
                 return (p, ps, s, ss)
             }.value
             profile = result.0; status = result.1; signature = result.2; signatureStatus = result.3; busy = false
+            if remindersEnabled { refreshReminders(requestPermission: false) }
         }
     }
     private func inspectImported(_ url: URL) {
@@ -485,9 +578,11 @@ struct Dashboard: View {
     }
     private func makeReport() -> DiagnosticReport {
         let now = Date()
-        var report = DiagnosticReport(schemaVersion: 11, capturedAt: now, osVersion: UIDevice.current.systemVersion, model: UIDevice.current.model, bundleIdentifier: bundleID, version: appVersion, profile: profile, profileStatus: status, device: device, signature: signature, signatureStatus: signatureStatus, persistenceMarker: persistenceMarker.isEmpty ? nil : persistenceMarker, persistenceMarkerCreatedAt: persistenceMarkerTime > 0 && !persistenceMarker.isEmpty ? Date(timeIntervalSince1970: persistenceMarkerTime) : nil)
+        var report = DiagnosticReport(schemaVersion: 12, capturedAt: now, osVersion: UIDevice.current.systemVersion, model: UIDevice.current.model, bundleIdentifier: bundleID, version: appVersion, profile: profile, profileStatus: status, device: device, signature: signature, signatureStatus: signatureStatus, persistenceMarker: persistenceMarker.isEmpty ? nil : persistenceMarker, persistenceMarkerCreatedAt: persistenceMarkerTime > 0 && !persistenceMarker.isEmpty ? Date(timeIntervalSince1970: persistenceMarkerTime) : nil)
         report.lifecycle = LifecycleInspector.inspect(profile, at: now)
         report.renewalComparison = RenewalInspector.compare(current: report, history: reports)
+        report.signingHealth = SigningHealthInspector.inspect(report)
+        report.reminderStatus = reminderStatus ?? ReminderStatus(enabled: remindersEnabled, status: remindersEnabled ? "Not refreshed" : "Disabled", scheduled: [])
         return report
     }
     private func store(_ report: DiagnosticReport) {
