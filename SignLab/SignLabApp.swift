@@ -527,6 +527,11 @@ struct Dashboard: View {
             Text(check.status).font(.footnote)
             if let stage = check.evaluationStage { LabeledContent("Evaluation stage", value: stage) }
             LabeledContent("Digest algorithm", value: check.digestAlgorithm ?? "Unavailable")
+            if let oid = check.digestOIDHex { LabeledContent("Digest OID bytes", value: oid) }
+            if let oid = check.signatureOIDHex { LabeledContent("Signature OID bytes", value: oid) }
+            if check.legacyDigest == true {
+                Text("SHA-1 is collision-weak. A mathematical match does not establish modern signing security.").font(.caption).foregroundStyle(.orange)
+            }
             LabeledContent("Content digest matches", value: yesNo(check.contentDigestMatches))
             LabeledContent("Signer signature matches", value: yesNo(check.signatureMatches))
             LabeledContent("Basic certificate trust", value: yesNo(check.basicCertificateTrust))
@@ -613,7 +618,7 @@ struct Dashboard: View {
     }
     private func makeReport() -> DiagnosticReport {
         let now = Date()
-        var report = DiagnosticReport(schemaVersion: 15, capturedAt: now, osVersion: UIDevice.current.systemVersion, model: UIDevice.current.model, bundleIdentifier: bundleID, version: appVersion, profile: profile, profileStatus: status, device: device, signature: signature, signatureStatus: signatureStatus, persistenceMarker: persistenceMarker.isEmpty ? nil : persistenceMarker, persistenceMarkerCreatedAt: persistenceMarkerTime > 0 && !persistenceMarker.isEmpty ? Date(timeIntervalSince1970: persistenceMarkerTime) : nil)
+        var report = DiagnosticReport(schemaVersion: 16, capturedAt: now, osVersion: UIDevice.current.systemVersion, model: UIDevice.current.model, bundleIdentifier: bundleID, version: appVersion, profile: profile, profileStatus: status, device: device, signature: signature, signatureStatus: signatureStatus, persistenceMarker: persistenceMarker.isEmpty ? nil : persistenceMarker, persistenceMarkerCreatedAt: persistenceMarkerTime > 0 && !persistenceMarker.isEmpty ? Date(timeIntervalSince1970: persistenceMarkerTime) : nil)
         report.lifecycle = LifecycleInspector.inspect(profile, at: now)
         report.renewalComparison = RenewalInspector.compare(current: report, history: reports)
         report.signingHealth = SigningHealthInspector.inspect(report)
