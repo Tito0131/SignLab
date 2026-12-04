@@ -1,4 +1,4 @@
-# SignLab 0.0.2
+# SignLab 0.0.3
 
 Native iOS signing research application. Developed by Illusionz131.
 
@@ -12,10 +12,13 @@ Native iOS signing research application. Developed by Illusionz131.
 No account credentials, signing, pairing, renewal, modification of binaries, device UDIDs, raw certificate blobs or raw entitlement values are required. Diagnostic exports may contain profile names, bundle identifiers, profile UUIDs and certificate fingerprints; review before sharing. Imported profiles are labelled separately from SignLab's executable metadata. No IPA import yet. No claim of persistent signing or system-level access.
 
 ## Build
-Copy the repository files into the existing GitHub repository, preserving paths. The workflow uses macos-15-intel and selects the latest installed stable Xcode. Tests run before XcodeGen and unsigned ARM64 compilation. The artifact contains SignLab-0.0.2.ipa. Sign with your normal signing app, keeping the existing app's effective bundle identity to preserve its sandbox if possible.
+Copy the repository files into the existing GitHub repository, preserving paths. The workflow uses macos-15-intel and selects the latest installed stable Xcode. Tests run before XcodeGen and unsigned ARM64 compilation. The artifact contains SignLab-0.0.3.ipa. Sign with your normal signing app, keeping the existing app's effective bundle identity to preserve its sandbox if possible.
 
 ## First experiment
-Before renewing, keep the 0.0.1 JSON report outside the app. In 0.0.2 inspect SignLab, import the old JSON, select it as baseline, save a new snapshot and export the current diagnostic JSON. Reinstallation or signing identity changes may reset the sandbox, so save exported reports externally.
+Before renewing, keep the 0.0.1 JSON report outside the app. In 0.0.3 inspect SignLab, import the old JSON, select it as baseline, save a new snapshot and export the current diagnostic JSON. Reinstallation or signing identity changes may reset the sandbox, so save exported reports externally.
 
 ## Validation
 Portable parser and comparison tests and Swift parsing run locally. Apple framework trust/hash behavior, SwiftUI type checking, IPA packaging and physical-device operation require GitHub Actions/iOS validation.
+
+## 0.0.3 additions
+Read-only primary CodeDirectory SHA-256 or truncated SHA-256 code-page consistency for supported contiguous layouts; checks only declared file bytes, not CMS trust, resource seals, alternate directories, or system policy. Unsupported layouts are not verified. Profile SHA-256 and explicit random app-local persistence marker are included in schema 3 exports. Existing schema 1 and 2 imports and local history remain supported. The marker is a user-created test value, not a device identifier. Use the same IPA for a normal renewal and compare exports made before and after, without deleting the app. Full CMS verification, DER entitlement value decoding, and external IPA inspection are deferred.
