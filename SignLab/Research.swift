@@ -526,7 +526,7 @@ enum ExecutableInspector {
             signatureRegionHash = SHA256.hash(data: data[(data.startIndex+r.lowerBound)..<(data.startIndex+r.upperBound)]).map { String(format: "%02x", $0) }.joined()
         }
         #endif
-        return SignatureSummary(format: "Mach-O 64-bit", architecture: arch, signaturePresent: range != nil, signatureBytes: range?.count, xmlEntitlementKeys: keys, derEntitlementsPresent: der, executableSHA256: hash, verification: "Static metadata and limited CodeDirectory and entitlement blob consistency only; CMS authenticity, full signature integrity and effective runtime entitlements not verified.", codeDirectory: directorySummary, alternateCodeDirectories: range == nil ? nil : alternateSummaries, alternateDirectoryFailures: range == nil ? nil : alternateFailures, executableCMSInventory: executableCMSInventory, executableCMSInventoryStatus: cmsInventoryStatus, matchedDeveloperCertificateChecks: matchedDeveloperChecks, entitlementValueComparison: valueComparison, preSignatureSHA256: preSignatureHash, preSignatureByteCount: range?.lowerBound, signatureRegionSHA256: signatureRegionHash, trailingByteCount: range.map { data.count - $0.upperBound }, derEntitlementInspection: derInspection, cmsCheck: cmsCheck)
+        return SignatureSummary(format: "Mach-O 64-bit", architecture: arch, signaturePresent: range != nil, signatureBytes: range?.count, xmlEntitlementKeys: keys, derEntitlementsPresent: der, executableSHA256: hash, verification: "Static consistency and limited primary CMS verification; alternate CMS binding, full signature integrity and effective runtime entitlements not verified.", codeDirectory: directorySummary, alternateCodeDirectories: range == nil ? nil : alternateSummaries, alternateDirectoryFailures: range == nil ? nil : alternateFailures, executableCMSInventory: executableCMSInventory, executableCMSInventoryStatus: cmsInventoryStatus, matchedDeveloperCertificateChecks: matchedDeveloperChecks, entitlementValueComparison: valueComparison, preSignatureSHA256: preSignatureHash, preSignatureByteCount: range?.lowerBound, signatureRegionSHA256: signatureRegionHash, trailingByteCount: range.map { data.count - $0.upperBound }, derEntitlementInspection: derInspection, cmsCheck: cmsCheck)
     }
 }
 
@@ -702,7 +702,7 @@ enum SigningHealthInspector {
         return SigningHealth(profileDateStatus: LifecycleInspector.inspect(report.profile, at: report.capturedAt)?.actual.state ?? "Unavailable",
             matchedCertificateTrust: trust, codePageConsistency: pageStatus, entitlementValueConsistency: entitlement,
             persistenceMarkerPresent: !(report.persistenceMarker ?? "").isEmpty,
-            note: "Independent read-only checks, not an iOS launch authorization verdict. CMS authenticity and effective runtime entitlements are not verified.")
+            note: "Independent read-only checks, not an iOS launch authorization verdict. See individual CMS results; effective runtime entitlements are not verified.")
     }
 }
 
@@ -759,7 +759,7 @@ enum ResearchStore {
     static func importReport(_ data: Data) throws -> DiagnosticReport {
         guard data.count <= maxReportBytes else { throw ProfileError.tooLarge }
         let r = try decoder().decode(DiagnosticReport.self, from: data)
-        guard (1...14).contains(r.schemaVersion), r.capturedAt.timeIntervalSince1970.isFinite else { throw ProfileError.invalid }
+        guard (1...15).contains(r.schemaVersion), r.capturedAt.timeIntervalSince1970.isFinite else { throw ProfileError.invalid }
         return r
     }
     static func adding(_ r: DiagnosticReport, to existing: [DiagnosticReport]) -> [DiagnosticReport] {
