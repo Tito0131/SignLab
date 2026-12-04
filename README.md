@@ -40,3 +40,6 @@ Adds a separate, read-only basic X.509 comparison for developer certificates mat
 
 ## 0.0.9
 Adds read-only, in-memory comparison of the installed app's embedded profile and XML entitlement property-list values. Reports names and exact equality status, never raw values. Differences may be legitimate; this is not entitlement authorization, wildcard evaluation, DER decoding or CMS verification. Schema 9 accepts earlier reports. Preserve the same IPA for a controlled legitimate renewal experiment.
+
+## 0.0.10
+Adds exact SHA-256 fingerprints of bytes preceding the executable signature region and of the signature region itself, plus byte counts before and after that region. These read-only diagnostics distinguish region changes during normal renewal without normalizing or modifying Mach-O headers. Schema 10 supports earlier reports. Same-IPA renewal may change headers as well as signature bytes. No CMS authenticity or permanent signing claims.
