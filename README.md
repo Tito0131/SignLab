@@ -49,3 +49,6 @@ Adds a date-only lifecycle simulation with seven fixed scenarios around profile 
 
 ## 0.0.12
 Adds a read-only signing-health overview and optional local notifications at 48, 24 and 2 hours before the installed SignLab profile expires. Reminders are disabled by default, require iOS permission, and refresh when the user reinspects the installed profile. Imported or simulated profile dates never trigger scheduling. The export includes the most recent confirmed pending reminder schedule and independent health checks (schema 12). No automatic signing, renewal, device configuration or launch authorization verdict. CMS authentication and DER entitlement value decoding remain deferred.
+
+## 0.0.13
+Read-only inspection of supported executable DER entitlement dictionaries with exact XML comparison, plus detection and byte count of the nested DER-Encoded-Profile. Bounded parsing rejects unsupported/malformed values without disturbing existing inspection results; raw values are never exported. Schema 13 retains earlier report compatibility. Neither CMS authenticity nor the nested DER profile contents are verified. No private APIs or signing changes. Format reference: https://assets.mooncakes.io/assets/caassien/machscope%400.8.0/plist.mbt.html . Apple context: https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles .
