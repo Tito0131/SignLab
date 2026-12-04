@@ -1,0 +1,256 @@
+import Foundation
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
+#if canImport(Security)
+import Security
+#endif
+
+struct CertificateSummary: Codable {
+    let notBefore: Date?
+    let notAfter: Date?
+    let issuer: String?
+    let sha256: String?
+    let localTrust: String
+    let metadataStatus: String
+}
+
+// All inspection is read-only. A certificate being locally trusted does not
+// authenticate the provisioning profile or prove that iOS accepts an app.
+enum CertificateInspector {
+    static func inspect(_ data: Data) -> CertificateSummary {
+        let parsed = try? metadata(data)
+        var fingerprint: String? = nil
+        #if canImport(CryptoKit)
+        fingerprint = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        #endif
+        var trustStatus = "Offline certificate trust not evaluated"
+        #if canImport(Security)
+        if let cert = SecCertificateCreateWithData(nil, data as CFData) {
+            var trust: SecTrust?
+            if SecTrustCreateWithCertificates(cert, SecPolicyCreateBasicX509(), &trust) == errSecSuccess,
+               let trust = trust, SecTrustSetNetworkFetchAllowed(trust, false) == errSecSuccess {
+                trustStatus = SecTrustEvaluateWithError(trust, nil) ? "Trusted by local basic X.509 policy" : "Not established by local basic X.509 policy (chain may be incomplete)"
+            }
+        } else { trustStatus = "Invalid certificate encoding" }
+        #endif
+        return CertificateSummary(notBefore: parsed?.0, notAfter: parsed?.1, issuer: parsed?.2,
+            sha256: fingerprint, localTrust: trustStatus, metadataStatus: parsed == nil ? "Certificate metadata unavailable" : "Parsed X.509 metadata; not proof of signature validity")
+    }
+    static func metadata(_ data: Data) throws -> (Date, Date, String?) {
+        guard data.count <= 1024 * 1024 else { throw ProfileError.tooLarge }
+        var input = DERReader(bytes: Array(data))
+        var cert = DERReader(bytes: try input.node(0x30))
+        guard input.offset == input.bytes.count else { throw ProfileError.invalid }
+        var tbs = DERReader(bytes: try cert.node(0x30))
+        if tbs.bytes.first == 0xa0 { _ = try tbs.node(0xa0) }
+        _ = try tbs.node(0x02) // serial: never exported
+        _ = try tbs.node(0x30) // algorithm
+        let issuer = try tbs.node(0x30)
+        var validity = DERReader(bytes: try tbs.node(0x30))
+        let begin = try time(&validity)
+        let end = try time(&validity)
+        guard validity.offset == validity.bytes.count, begin <= end else { throw ProfileError.invalid }
+        return (begin, end, commonName(issuer))
+    }
+    private static func time(_ reader: inout DERReader) throws -> Date {
+        guard reader.offset < reader.bytes.count else { throw ProfileError.invalid }
+        let tag = reader.bytes[reader.offset]
+        guard tag == 0x17 || tag == 0x18 else { throw ProfileError.invalid }
+        let raw = try reader.node(tag)
+        let n = tag == 0x17 ? 13 : 15
+        guard raw.count == n, raw.last == 90, raw.dropLast().allSatisfy({ (48...57).contains($0) }) else { throw ProfileError.invalid }
+        var value = String(decoding: raw, as: UTF8.self)
+        if tag == 0x17 { value = (Int(value.prefix(2))! >= 50 ? "19" : "20") + value }
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.calendar = Calendar(identifier: .gregorian); f.timeZone = TimeZone(secondsFromGMT: 0); f.dateFormat = "yyyyMMddHHmmss'Z'"; f.isLenient = false
+        guard let date = f.date(from: value), f.string(from: date) == value else { throw ProfileError.invalid }
+        return date
+    }
+    private static func commonName(_ bytes: [UInt8]) -> String? {
+        var name = DERReader(bytes: bytes)
+        while name.offset < name.bytes.count {
+            guard let set = try? name.node(0x31) else { return nil }
+            var rdn = DERReader(bytes: set)
+            while rdn.offset < rdn.bytes.count {
+                guard let seq = try? rdn.node(0x30) else { return nil }
+                var item = DERReader(bytes: seq)
+                guard let oid = try? item.node(0x06), item.offset < item.bytes.count else { continue }
+                let tag = item.bytes[item.offset]
+                if oid == [0x55, 0x04, 0x03], [0x0c, 0x13, 0x16].contains(tag),
+                   let value = try? item.node(tag), value.count <= 256,
+                   let s = String(bytes: value, encoding: .utf8) { return s }
+            }
+        }
+        return nil
+    }
+}
+
+struct SignatureSummary: Codable {
+    let format: String
+    let architecture: String
+    let signaturePresent: Bool
+    let signatureBytes: Int?
+    let xmlEntitlementKeys: [String]?
+    let derEntitlementsPresent: Bool?
+    let executableSHA256: String?
+    let verification: String
+}
+
+enum ExecutableInspector {
+    // Only the installed application's own, thin 64-bit Mach-O is inspected.
+    // No executable is run, changed, or loaded from an imported file.
+    static let maxBytes = 64 * 1024 * 1024
+    static func inspect(_ data: Data) throws -> SignatureSummary {
+        guard data.count <= maxBytes else { throw ProfileError.tooLarge }
+        func u32(_ offset: Int, big: Bool = false) throws -> UInt32 {
+            guard offset >= 0, offset <= data.count - 4 else { throw ProfileError.invalid }
+            let start = data.startIndex + offset
+            let b = (0..<4).map { UInt32(data[start + $0]) }
+            return big ? (b[0]<<24 | b[1]<<16 | b[2]<<8 | b[3]) : (b[3]<<24 | b[2]<<16 | b[1]<<8 | b[0])
+        }
+        guard data.count >= 32, try u32(0) == 0xfeedfacf else { throw ProfileError.invalid }
+        let cpu = try u32(4)
+        let arch = cpu == 0x0100000c ? "arm64 family" : cpu == 0x01000007 ? "x86_64" : "Unknown"
+        let count = Int(try u32(16)), size = Int(try u32(20))
+        guard count <= 4096, size <= data.count - 32, count <= size / 8 else { throw ProfileError.invalid }
+        var pos = 32, range: Range<Int>?
+        for _ in 0..<count {
+            guard pos <= 32 + size - 8 else { throw ProfileError.invalid }
+            let cmd = try u32(pos), len = Int(try u32(pos + 4))
+            guard len >= 8, len % 8 == 0, len <= 32 + size - pos else { throw ProfileError.invalid }
+            if cmd == 0x1d {
+                guard len >= 16, range == nil else { throw ProfileError.invalid }
+                let start = Int(try u32(pos+8)), length = Int(try u32(pos+12))
+                guard start >= 32 + size, start <= data.count, length >= 12, length <= data.count - start else { throw ProfileError.invalid }
+                range = start..<(start + length)
+            }
+            pos += len
+        }
+        guard pos == 32 + size else { throw ProfileError.invalid }
+        var keys: [String]? = nil, der: Bool? = nil
+        if let r = range {
+            let start = r.lowerBound
+            guard try u32(start, big: true) == 0xfade0cc0 else { throw ProfileError.invalid }
+            let total = Int(try u32(start+4, big: true)), slots = Int(try u32(start+8, big: true))
+            guard total >= 12, total <= r.count, slots <= 256, slots <= (total-12)/8 else { throw ProfileError.invalid }
+            let indexEnd = 12 + slots*8
+            der = false
+            var seen = Set<UInt32>()
+            for i in 0..<slots {
+                let slot = try u32(start+12+i*8, big: true), offset = Int(try u32(start+16+i*8, big: true))
+                guard offset >= indexEnd, offset <= total - 8, seen.insert(slot).inserted else { throw ProfileError.invalid }
+                let blob = start+offset, magic = try u32(blob, big: true), len = Int(try u32(blob+4, big: true))
+                guard len >= 8, len <= total-offset else { throw ProfileError.invalid }
+                if slot == 5 {
+                    guard magic == 0xfade7171, len <= 1024*1024 else { throw ProfileError.invalid }
+                    let plist = Data(data[(data.startIndex+blob+8)..<(data.startIndex+blob+len)])
+                    guard let values = try PropertyListSerialization.propertyList(from: plist, options: [], format: nil) as? [String: Any] else { throw ProfileError.invalid }
+                    keys = values.keys.sorted()
+                } else if slot == 7 {
+                    guard magic == 0xfade7172 else { throw ProfileError.invalid }; der = true
+                }
+            }
+        }
+        var hash: String? = nil
+        #if canImport(CryptoKit)
+        hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        #endif
+        return SignatureSummary(format: "Mach-O 64-bit", architecture: arch, signaturePresent: range != nil, signatureBytes: range?.count, xmlEntitlementKeys: keys, derEntitlementsPresent: der, executableSHA256: hash, verification: "Static metadata only; signature integrity and effective runtime entitlements not verified.")
+    }
+}
+
+struct DeviceSummary: Codable {
+    let hardwareModel: String
+    let osBuildDescription: String
+    let architecture: String
+    let physicalMemoryBytes: UInt64
+}
+
+struct DiagnosticReport: Codable, Identifiable {
+    let schemaVersion: Int
+    let capturedAt: Date
+    let osVersion: String
+    let model: String
+    let bundleIdentifier: String
+    let version: String
+    let profile: ProfileSummary?
+    let profileStatus: String
+    let device: DeviceSummary?
+    let signature: SignatureSummary?
+    let signatureStatus: String?
+    var id: String { "\(capturedAt.timeIntervalSince1970)|\(bundleIdentifier)|\(version)|\(profile?.source ?? "none")" }
+}
+
+struct ResearchChange: Identifiable {
+    let field: String
+    let before: String
+    let after: String
+    var id: String { field }
+    var changed: Bool { before != after && before != "Unavailable" && after != "Unavailable" }
+}
+
+enum ResearchComparison {
+    static func compare(_ old: DiagnosticReport, _ new: DiagnosticReport) -> [ResearchChange] {
+        let f = ISO8601DateFormatter()
+        func date(_ value: Date?) -> String { value.map { f.string(from: $0) } ?? "Unavailable" }
+        func value<T>(_ v: T?) -> String { v.map { String(describing: $0) } ?? "Unavailable" }
+        func list(_ v: [String]?) -> String { v.map { $0.sorted().joined(separator: ", ") } ?? "Unavailable" }
+        func certificates(_ r: DiagnosticReport) -> String { list(r.profile?.certificates?.compactMap(\.sha256)) }
+        return [
+            .init(field: "Bundle identifier", before: old.bundleIdentifier, after: new.bundleIdentifier),
+            .init(field: "iOS version", before: old.osVersion, after: new.osVersion),
+            .init(field: "SignLab version", before: old.version, after: new.version),
+            .init(field: "Profile source", before: value(old.profile?.source), after: value(new.profile?.source)),
+            .init(field: "Profile UUID", before: value(old.profile?.profileUUID), after: value(new.profile?.profileUUID)),
+            .init(field: "Issued", before: date(old.profile?.creation), after: date(new.profile?.creation)),
+            .init(field: "Expires", before: date(old.profile?.expiration), after: date(new.profile?.expiration)),
+            .init(field: "Certificate count", before: value(old.profile?.certificateCount), after: value(new.profile?.certificateCount)),
+            .init(field: "Certificate fingerprints", before: certificates(old), after: certificates(new)),
+            .init(field: "Authorized device count", before: value(old.profile?.deviceCount), after: value(new.profile?.deviceCount)),
+            .init(field: "Profile entitlement keys", before: list(old.profile?.entitlementKeys), after: list(new.profile?.entitlementKeys)),
+            .init(field: "Signed XML entitlement keys", before: list(old.signature?.xmlEntitlementKeys), after: list(new.signature?.xmlEntitlementKeys)),
+            .init(field: "Executable SHA-256", before: value(old.signature?.executableSHA256), after: value(new.signature?.executableSHA256))
+        ]
+    }
+}
+
+enum ResearchStore {
+    static let maxReportBytes = 1024 * 1024
+    static let maxReports = 30
+    static func encoder() -> JSONEncoder {
+        let e = JSONEncoder(); e.dateEncodingStrategy = .iso8601; e.outputFormatting = [.prettyPrinted, .sortedKeys]; return e
+    }
+    static func decoder() -> JSONDecoder {
+        let d = JSONDecoder(); d.dateDecodingStrategy = .iso8601; return d
+    }
+    static func importReport(_ data: Data) throws -> DiagnosticReport {
+        guard data.count <= maxReportBytes else { throw ProfileError.tooLarge }
+        let r = try decoder().decode(DiagnosticReport.self, from: data)
+        guard [1, 2].contains(r.schemaVersion), r.capturedAt.timeIntervalSince1970.isFinite else { throw ProfileError.invalid }
+        return r
+    }
+    static func adding(_ r: DiagnosticReport, to existing: [DiagnosticReport]) -> [DiagnosticReport] {
+        Array(([r] + existing.filter { $0.id != r.id }).sorted { $0.capturedAt > $1.capturedAt }.prefix(maxReports))
+    }
+    static func fileURL() throws -> URL {
+        let dir = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        return dir.appendingPathComponent("SignLabResearch-v2.json")
+    }
+    static func load() throws -> [DiagnosticReport] {
+        let url = try fileURL()
+        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+        let data = try boundedRead(url, limit: maxReports * maxReportBytes)
+        return Array(try decoder().decode([DiagnosticReport].self, from: data).prefix(maxReports))
+    }
+    static func save(_ reports: [DiagnosticReport]) throws {
+        let data = try encoder().encode(Array(reports.prefix(maxReports)))
+        guard data.count <= maxReports * maxReportBytes else { throw ProfileError.tooLarge }
+        try data.write(to: fileURL(), options: .atomic)
+    }
+    static func boundedRead(_ url: URL, limit: Int) throws -> Data {
+        let handle = try FileHandle(forReadingFrom: url); defer { try? handle.close() }
+        let data = try handle.read(upToCount: limit + 1) ?? Data()
+        guard data.count <= limit else { throw ProfileError.tooLarge }
+        return data
+    }
+}
