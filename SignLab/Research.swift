@@ -156,6 +156,10 @@ struct SignatureSummary: Codable {
     var executableCMSInventoryStatus: String? = nil
     var matchedDeveloperCertificateChecks: [CertificateSummary]? = nil
     var entitlementValueComparison: [EntitlementValueComparison]? = nil
+    var preSignatureSHA256: String? = nil
+    var preSignatureByteCount: Int? = nil
+    var signatureRegionSHA256: String? = nil
+    var trailingByteCount: Int? = nil
 }
 
 struct EntitlementValueComparison: Codable {
@@ -419,11 +423,15 @@ enum ExecutableInspector {
                 } else { alternateFailures += 1 }
             }
         }
-        var hash: String? = nil
+        var hash: String? = nil, preSignatureHash: String? = nil, signatureRegionHash: String? = nil
         #if canImport(CryptoKit)
         hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        if let r = range {
+            preSignatureHash = SHA256.hash(data: data.prefix(r.lowerBound)).map { String(format: "%02x", $0) }.joined()
+            signatureRegionHash = SHA256.hash(data: data[(data.startIndex+r.lowerBound)..<(data.startIndex+r.upperBound)]).map { String(format: "%02x", $0) }.joined()
+        }
         #endif
-        return SignatureSummary(format: "Mach-O 64-bit", architecture: arch, signaturePresent: range != nil, signatureBytes: range?.count, xmlEntitlementKeys: keys, derEntitlementsPresent: der, executableSHA256: hash, verification: "Static metadata and limited CodeDirectory and entitlement blob consistency only; CMS authenticity, full signature integrity and effective runtime entitlements not verified.", codeDirectory: directorySummary, alternateCodeDirectories: range == nil ? nil : alternateSummaries, alternateDirectoryFailures: range == nil ? nil : alternateFailures, executableCMSInventory: executableCMSInventory, executableCMSInventoryStatus: cmsInventoryStatus, matchedDeveloperCertificateChecks: matchedDeveloperChecks, entitlementValueComparison: valueComparison)
+        return SignatureSummary(format: "Mach-O 64-bit", architecture: arch, signaturePresent: range != nil, signatureBytes: range?.count, xmlEntitlementKeys: keys, derEntitlementsPresent: der, executableSHA256: hash, verification: "Static metadata and limited CodeDirectory and entitlement blob consistency only; CMS authenticity, full signature integrity and effective runtime entitlements not verified.", codeDirectory: directorySummary, alternateCodeDirectories: range == nil ? nil : alternateSummaries, alternateDirectoryFailures: range == nil ? nil : alternateFailures, executableCMSInventory: executableCMSInventory, executableCMSInventoryStatus: cmsInventoryStatus, matchedDeveloperCertificateChecks: matchedDeveloperChecks, entitlementValueComparison: valueComparison, preSignatureSHA256: preSignatureHash, preSignatureByteCount: range?.lowerBound, signatureRegionSHA256: signatureRegionHash, trailingByteCount: range.map { data.count - $0.upperBound })
     }
 }
 
@@ -480,6 +488,10 @@ enum ResearchComparison {
             .init(field: "Profile entitlement keys", before: list(old.profile?.entitlementKeys), after: list(new.profile?.entitlementKeys)),
             .init(field: "Signed XML entitlement keys", before: list(old.signature?.xmlEntitlementKeys), after: list(new.signature?.xmlEntitlementKeys)),
             .init(field: "Executable SHA-256", before: value(old.signature?.executableSHA256), after: value(new.signature?.executableSHA256)),
+            .init(field: "Pre-signature bytes SHA-256", before: value(old.signature?.preSignatureSHA256), after: value(new.signature?.preSignatureSHA256)),
+            .init(field: "Pre-signature byte count", before: value(old.signature?.preSignatureByteCount), after: value(new.signature?.preSignatureByteCount)),
+            .init(field: "Signature region SHA-256", before: value(old.signature?.signatureRegionSHA256), after: value(new.signature?.signatureRegionSHA256)),
+            .init(field: "Trailing byte count", before: value(old.signature?.trailingByteCount), after: value(new.signature?.trailingByteCount)),
             .init(field: "Primary code-page consistency", before: value(old.signature?.codeDirectory?.integrityStatus), after: value(new.signature?.codeDirectory?.integrityStatus)),
             .init(field: "Profile file SHA-256", before: value(old.profile?.profileSHA256), after: value(new.profile?.profileSHA256)),
             .init(field: "Local persistence marker", before: value(old.persistenceMarker), after: value(new.persistenceMarker)),
@@ -500,7 +512,7 @@ enum ResearchStore {
     static func importReport(_ data: Data) throws -> DiagnosticReport {
         guard data.count <= maxReportBytes else { throw ProfileError.tooLarge }
         let r = try decoder().decode(DiagnosticReport.self, from: data)
-        guard [1, 2, 3, 4, 5, 6, 7, 8, 9].contains(r.schemaVersion), r.capturedAt.timeIntervalSince1970.isFinite else { throw ProfileError.invalid }
+        guard [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].contains(r.schemaVersion), r.capturedAt.timeIntervalSince1970.isFinite else { throw ProfileError.invalid }
         return r
     }
     static func adding(_ r: DiagnosticReport, to existing: [DiagnosticReport]) -> [DiagnosticReport] {
