@@ -95,6 +95,8 @@ struct SignatureSummary: Codable {
     let executableSHA256: String?
     let verification: String
     var codeDirectory: CodeDirectorySummary? = nil
+    var alternateCodeDirectories: [CodeDirectorySummary]? = nil
+    var alternateDirectoryFailures: Int? = nil
 }
 
 struct CodeDirectorySummary: Codable {
@@ -106,12 +108,19 @@ struct CodeDirectorySummary: Codable {
     let matchingCodeSlots: Int?
     let integrityStatus: String
     let cmsContainerPresent: Bool
+    var containerSlot: UInt32? = nil
+    var entitlementSlotChecks: [EntitlementSlotCheck]? = nil
+}
+
+struct EntitlementSlotCheck: Codable {
+    let slot: Int
+    let status: String
 }
 
 // This is a consistency check of the primary CodeDirectory against on-disk bytes,
 // not CMS verification, trust evaluation or a replacement for iOS policy.
 enum CodeDirectoryInspector {
-    static func inspect(_ directory: Data, executable: Data, signatureStart: Int, cmsPresent: Bool) throws -> CodeDirectorySummary {
+    static func inspect(_ directory: Data, executable: Data, signatureStart: Int, cmsPresent: Bool, containerSlot: UInt32 = 0, entitlementBlobs: [Int: Data] = [:]) throws -> CodeDirectorySummary {
         let bytes = Array(directory)
         func word(_ i: Int) throws -> UInt32 {
             guard i >= 0, i <= bytes.count - 4 else { throw ProfileError.invalid }
@@ -128,8 +137,9 @@ enum CodeDirectoryInspector {
         let page = pageExponent > 0 && pageExponent <= 20 ? 1 << pageExponent : nil
         var status = "Not evaluated: unsupported CodeDirectory layout or algorithm."
         var matching: Int? = nil
+        var checks: [EntitlementSlotCheck]? = nil
         func result() -> CodeDirectorySummary {
-            CodeDirectorySummary(formatVersion: String(format: "0x%05x", version), hashAlgorithm: label, codeSlotCount: slots, signedByteCount: limit, pageSizeBytes: page, matchingCodeSlots: matching, integrityStatus: status, cmsContainerPresent: cmsPresent)
+            CodeDirectorySummary(formatVersion: String(format: "0x%05x", version), hashAlgorithm: label, codeSlotCount: slots, signedByteCount: limit, pageSizeBytes: page, matchingCodeSlots: matching, integrityStatus: status, cmsContainerPresent: cmsPresent, containerSlot: containerSlot, entitlementSlotChecks: checks)
         }
         // Conservative support for known layouts with contiguous code slots.
         guard version >= 0x20001, version <= 0x20600 else { return result() }
@@ -147,22 +157,40 @@ enum CodeDirectoryInspector {
         guard let page = page else { status = "Not evaluated: unpaged or unsupported page size."; return result() }
         let size = Int(limit)
         guard slots == (size + page - 1)/page else { throw ProfileError.invalid }
-        guard (hashType == 2 && hashSize == 32) || (hashType == 3 && hashSize == 20) else { return result() }
+        guard (hashType == 1 && hashSize == 20) || (hashType == 2 && hashSize == 32) || (hashType == 3 && hashSize == 20) || (hashType == 4 && hashSize == 48) else { return result() }
         #if canImport(CryptoKit)
+        func digest<D: DataProtocol>(_ input: D) -> [UInt8] {
+            switch hashType {
+            case 1: return Array(Insecure.SHA1.hash(data: input))
+            case 4: return Array(SHA384.hash(data: input))
+            default: return Array(SHA256.hash(data: input).prefix(hashSize))
+            }
+        }
         var matches = 0
         for index in 0..<slots {
             let start = index * page, end = min(start + page, size)
             let payload = executable[(executable.startIndex+start)..<(executable.startIndex+end)]
-            let digest = Array(SHA256.hash(data: payload).prefix(hashSize))
+            let actual = digest(payload)
             let expected = hashOffset + index * hashSize
-            if digest.elementsEqual(bytes[expected..<(expected+hashSize)]) { matches += 1 }
+            if actual.elementsEqual(bytes[expected..<(expected+hashSize)]) { matches += 1 }
         }
         matching = matches
-        if matches != slots { status = "Code page hash mismatch in primary CodeDirectory." }
+        checks = [5, 7].map { slot in
+            guard slot <= special else {
+                return EntitlementSlotCheck(slot: slot, status: entitlementBlobs[slot] == nil ? "Not declared" : "Blob present; no declared hash slot")
+            }
+            let offset = hashOffset - slot * hashSize
+            let expected = bytes[offset..<(offset + hashSize)]
+            guard let blob = entitlementBlobs[slot] else {
+                return EntitlementSlotCheck(slot: slot, status: expected.allSatisfy { $0 == 0 } ? "Not present; zero hash" : "Not evaluated: referenced blob unavailable")
+            }
+            return EntitlementSlotCheck(slot: slot, status: digest(blob).elementsEqual(expected) ? "Matches" : "Mismatch")
+        }
+        if matches != slots { status = "Code page hash mismatch in this CodeDirectory." }
         else if size != signatureStart { status = "All declared code page hashes match; coverage ends before signature." }
-        else { status = "All declared code page hashes match primary CodeDirectory." }
+        else { status = "All declared code page hashes match this CodeDirectory." }
         #else
-        status = "Not evaluated: SHA-256 implementation unavailable."
+        status = "Not evaluated: hash implementation unavailable."
         #endif
         return result()
     }
@@ -201,6 +229,10 @@ enum ExecutableInspector {
         guard pos == 32 + size else { throw ProfileError.invalid }
         var keys: [String]? = nil, der: Bool? = nil
         var primaryDirectory: Data? = nil
+        var alternateDirectories: [(UInt32, Data)] = []
+        var entitlementBlobs: [Int: Data] = [:]
+        var alternateSummaries: [CodeDirectorySummary] = []
+        var alternateFailures = 0
         var cmsPresent = false
         var directorySummary: CodeDirectorySummary? = nil
         if let r = range {
@@ -219,6 +251,10 @@ enum ExecutableInspector {
                 if slot == 0 {
                     guard magic == 0xfade0c02 else { throw ProfileError.invalid }
                     primaryDirectory = Data(data[(data.startIndex+blob)..<(data.startIndex+blob+len)])
+                } else if (0x1000..<0x1005).contains(slot) {
+                    if magic == 0xfade0c02 {
+                        alternateDirectories.append((slot, Data(data[(data.startIndex+blob)..<(data.startIndex+blob+len)])))
+                    } else { alternateFailures += 1 }
                 } else if slot == 0x10000 {
                     cmsPresent = magic == 0xfade0b01
                 } else if slot == 5 {
@@ -226,21 +262,28 @@ enum ExecutableInspector {
                     let plist = Data(data[(data.startIndex+blob+8)..<(data.startIndex+blob+len)])
                     guard let values = try PropertyListSerialization.propertyList(from: plist, options: [], format: nil) as? [String: Any] else { throw ProfileError.invalid }
                     keys = values.keys.sorted()
+                    entitlementBlobs[5] = Data(data[(data.startIndex+blob)..<(data.startIndex+blob+len)])
                 } else if slot == 7 {
-                    guard magic == 0xfade7172 else { throw ProfileError.invalid }; der = true
+                    guard magic == 0xfade7172, len <= 1024*1024 else { throw ProfileError.invalid }; der = true
+                    entitlementBlobs[7] = Data(data[(data.startIndex+blob)..<(data.startIndex+blob+len)])
                 }
             }
             if let directory = primaryDirectory {
                 // Keep the existing XML metadata available even if the optional
                 // consistency check cannot interpret a newer directory layout.
-                directorySummary = try? CodeDirectoryInspector.inspect(directory, executable: data, signatureStart: start, cmsPresent: cmsPresent)
+                directorySummary = try? CodeDirectoryInspector.inspect(directory, executable: data, signatureStart: start, cmsPresent: cmsPresent, entitlementBlobs: entitlementBlobs)
+            }
+            for (slot, directory) in alternateDirectories.sorted(by: { $0.0 < $1.0 }) {
+                if let summary = try? CodeDirectoryInspector.inspect(directory, executable: data, signatureStart: start, cmsPresent: cmsPresent, containerSlot: slot, entitlementBlobs: entitlementBlobs) {
+                    alternateSummaries.append(summary)
+                } else { alternateFailures += 1 }
             }
         }
         var hash: String? = nil
         #if canImport(CryptoKit)
         hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         #endif
-        return SignatureSummary(format: "Mach-O 64-bit", architecture: arch, signaturePresent: range != nil, signatureBytes: range?.count, xmlEntitlementKeys: keys, derEntitlementsPresent: der, executableSHA256: hash, verification: "Static metadata and limited primary CodeDirectory consistency only; CMS authenticity, full signature integrity and effective runtime entitlements not verified.", codeDirectory: directorySummary)
+        return SignatureSummary(format: "Mach-O 64-bit", architecture: arch, signaturePresent: range != nil, signatureBytes: range?.count, xmlEntitlementKeys: keys, derEntitlementsPresent: der, executableSHA256: hash, verification: "Static metadata and limited CodeDirectory and entitlement blob consistency only; CMS authenticity, full signature integrity and effective runtime entitlements not verified.", codeDirectory: directorySummary, alternateCodeDirectories: range == nil ? nil : alternateSummaries, alternateDirectoryFailures: range == nil ? nil : alternateFailures)
     }
 }
 
@@ -317,7 +360,7 @@ enum ResearchStore {
     static func importReport(_ data: Data) throws -> DiagnosticReport {
         guard data.count <= maxReportBytes else { throw ProfileError.tooLarge }
         let r = try decoder().decode(DiagnosticReport.self, from: data)
-        guard [1, 2, 3].contains(r.schemaVersion), r.capturedAt.timeIntervalSince1970.isFinite else { throw ProfileError.invalid }
+        guard [1, 2, 3, 4].contains(r.schemaVersion), r.capturedAt.timeIntervalSince1970.isFinite else { throw ProfileError.invalid }
         return r
     }
     static func adding(_ r: DiagnosticReport, to existing: [DiagnosticReport]) -> [DiagnosticReport] {
