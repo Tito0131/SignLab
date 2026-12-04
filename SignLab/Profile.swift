@@ -69,6 +69,7 @@ struct DERReader {
 
 struct CMSCheck: Codable {
     var status: String = "Unsupported or malformed CMS; not evaluated"
+    var evaluationStage: String? = nil
     var digestAlgorithm: String? = nil
     var contentDigestMatches: Bool? = nil
     var signerFingerprint: String? = nil
@@ -109,16 +110,21 @@ enum CMSInspector {
         var result = CMSCheck()
         #if canImport(CryptoKit) && canImport(Security)
         do {
+            result.evaluationStage = "Input bounds"
             guard data.count <= 8 * 1024 * 1024, (detached?.count ?? 0) <= 8 * 1024 * 1024 else { throw ProfileError.tooLarge }
+            result.evaluationStage = "ContentInfo"
             var input = DERReader(bytes: Array(data))
             var content = DERReader(bytes: try input.node(0x30))
             guard done(input), try content.node(0x06) == cmsOID + [2] else { throw ProfileError.invalid }
             var explicit = DERReader(bytes: try content.node(0xa0))
             var signed = DERReader(bytes: try explicit.node(0x30))
+            result.evaluationStage = "SignedData version"
             guard done(content), done(explicit), try signed.node(0x02) == [1] else { throw ProfileError.invalid }
+            result.evaluationStage = "Digest algorithm set"
             var algorithms = DERReader(bytes: try signed.node(0x31))
             let digestOID = try algorithm(&algorithms)
             guard done(algorithms) else { throw ProfileError.invalid }
+            result.evaluationStage = "Encapsulated content"
             var encapsulated = DERReader(bytes: try signed.node(0x30))
             guard try encapsulated.node(0x06) == cmsOID + [1] else { throw ProfileError.invalid }
             let payload: Data
@@ -130,6 +136,7 @@ enum CMSInspector {
                 payload = Data(try wrapped.node(0x04))
                 guard done(wrapped), done(encapsulated) else { throw ProfileError.invalid }
             }
+            result.evaluationStage = "Certificate set"
             var certSet = DERReader(bytes: try signed.node(0xa0))
             var certificates: [Data] = []
             while !done(certSet) {
@@ -140,12 +147,15 @@ enum CMSInspector {
                 certificates.append(Data(certSet.bytes[start..<certSet.offset]))
             }
             // Revocation info and multi-signer CMS are outside this subset.
+            result.evaluationStage = "SignerInfo structure"
             var signers = DERReader(bytes: try signed.node(0x31))
             var signer = DERReader(bytes: try signers.node(0x30))
             guard done(signed), done(signers), try signer.node(0x02) == [1] else { throw ProfileError.invalid }
+            result.evaluationStage = "Signer identifier"
             var sid = DERReader(bytes: try signer.node(0x30))
             let issuer = try sid.node(0x30), serial = try sid.node(0x02)
             guard done(sid), try algorithm(&signer) == digestOID else { throw ProfileError.invalid }
+            result.evaluationStage = "Signed attributes"
             let attrsStart = signer.offset
             var attrs = DERReader(bytes: try signer.node(0xa0))
             var signedBytes = Data(signer.bytes[attrsStart..<signer.offset])
@@ -174,6 +184,7 @@ enum CMSInspector {
                 }
             }
             guard typeSeen, let declaredDigest = declaredDigest else { throw ProfileError.invalid }
+            result.evaluationStage = "Signature algorithm encoding"
             let sigOID = try algorithm(&signer)
             let signature = Data(try signer.node(0x04))
             if peek(signer) == 0xa1 { _ = try signer.node(0xa1) }
@@ -181,6 +192,7 @@ enum CMSInspector {
             let digest: Data
             let rsa: SecKeyAlgorithm, ec: SecKeyAlgorithm
             let rsaSuffix: UInt8, ecSuffix: UInt8
+            result.evaluationStage = "Digest algorithm support"
             switch digestOID {
             case sha2OID + [1]:
                 result.digestAlgorithm = "SHA-256"; digest = Data(SHA256.hash(data: payload))
@@ -194,6 +206,7 @@ enum CMSInspector {
             default: return result
             }
             result.contentDigestMatches = digest == declaredDigest
+            result.evaluationStage = "Signer certificate selection"
             let matches = certificates.filter { cert in
                 guard let identity = try? identity(cert) else { return false }
                 return identity.issuer == issuer && identity.serial == serial
@@ -207,6 +220,7 @@ enum CMSInspector {
             if let allowed = allowedFingerprints, !allowed.isEmpty, let hash = result.signerFingerprint {
                 result.signerMatchesProfileCertificate = allowed.contains(hash)
             }
+            result.evaluationStage = "Signature algorithm support"
             let selected: SecKeyAlgorithm
             if sigOID == rsaOID + [1] || sigOID == rsaOID + [rsaSuffix] { selected = rsa }
             else if sigOID == ecdsaOID + [ecSuffix] { selected = ec }
@@ -214,8 +228,10 @@ enum CMSInspector {
             guard SecKeyIsAlgorithmSupported(key, .verify, selected) else {
                 result.status = "Unsupported key or signature algorithm"; return result
             }
+            result.evaluationStage = "Public-key signature verification"
             result.signatureMatches = SecKeyVerifySignature(key, selected, signedBytes as CFData, signature as CFData, nil)
             result.basicCertificateTrust = CertificateInspector.inspect(signerData, additionalCertificates: certificates).offlineChain?.trusted
+            result.evaluationStage = "Completed"
             result.status = result.contentDigestMatches == true && result.signatureMatches == true
                 ? "Payload digest and signer signature match"
                 : "Digest or signature mismatch"
@@ -316,7 +332,7 @@ enum ProfileInspector {
             certificateCount: (root["DeveloperCertificates"] as? [Data])?.count ?? 0,
             entitlementKeys: entitlements.keys.sorted(), developmentDebugging: entitlements["get-task-allow"] as? Bool,
             allDevices: root["ProvisionsAllDevices"] as? Bool, source: source,
-            verification: "Profile CMS authenticity not verified; certificate trust results are separate.",
+            verification: "See separate outer and nested CMS results. Basic certificate trust does not establish Apple-specific authorization.",
             profileUUID: root["UUID"] as? String, classification: classification, certificates: Array(certs.prefix(16)).map(CertificateInspector.inspect), profileSHA256: profileHash, cmsCertificateInventory: certificateInventory(signed), derProfilePresent: root["DER-Encoded-Profile"] is Data, derProfileByteCount: (root["DER-Encoded-Profile"] as? Data)?.count, cmsCheck: CMSInspector.inspect(data), nestedCMSCheck: (root["DER-Encoded-Profile"] as? Data).map { CMSInspector.inspect($0) })
     }
 }
