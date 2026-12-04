@@ -71,6 +71,9 @@ struct CMSCheck: Codable {
     var status: String = "Unsupported or malformed CMS; not evaluated"
     var evaluationStage: String? = nil
     var digestAlgorithm: String? = nil
+    var digestOIDHex: String? = nil
+    var signatureOIDHex: String? = nil
+    var legacyDigest: Bool? = nil
     var contentDigestMatches: Bool? = nil
     var signerFingerprint: String? = nil
     var signatureMatches: Bool? = nil
@@ -85,6 +88,7 @@ struct CMSCheck: Codable {
 enum CMSInspector {
     private static let cmsOID: [UInt8] = [0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x07]
     private static let attrOID: [UInt8] = [0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x09]
+    private static let sha1OID: [UInt8] = [0x2b,0x0e,0x03,0x02,0x1a]
     private static let sha2OID: [UInt8] = [0x60,0x86,0x48,0x01,0x65,0x03,0x04,0x02]
     private static let rsaOID: [UInt8] = [0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x01]
     private static let ecdsaOID: [UInt8] = [0x2a,0x86,0x48,0xce,0x3d,0x04,0x03]
@@ -123,6 +127,7 @@ enum CMSInspector {
             result.evaluationStage = "Digest algorithm set"
             var algorithms = DERReader(bytes: try signed.node(0x31))
             let digestOID = try algorithm(&algorithms)
+            result.digestOIDHex = digestOID.map { String(format: "%02x", $0) }.joined()
             guard done(algorithms) else { throw ProfileError.invalid }
             result.evaluationStage = "Encapsulated content"
             var encapsulated = DERReader(bytes: try signed.node(0x30))
@@ -186,14 +191,19 @@ enum CMSInspector {
             guard typeSeen, let declaredDigest = declaredDigest else { throw ProfileError.invalid }
             result.evaluationStage = "Signature algorithm encoding"
             let sigOID = try algorithm(&signer)
+            result.signatureOIDHex = sigOID.map { String(format: "%02x", $0) }.joined()
             let signature = Data(try signer.node(0x04))
             if peek(signer) == 0xa1 { _ = try signer.node(0xa1) }
             guard done(signer), !signature.isEmpty else { throw ProfileError.invalid }
             let digest: Data
-            let rsa: SecKeyAlgorithm, ec: SecKeyAlgorithm
+            let rsa: SecKeyAlgorithm, ec: SecKeyAlgorithm?
             let rsaSuffix: UInt8, ecSuffix: UInt8
             result.evaluationStage = "Digest algorithm support"
             switch digestOID {
+            case sha1OID:
+                // Historical signature inspection only. SHA-1 is collision-weak.
+                result.digestAlgorithm = "SHA-1"; digest = Data(Insecure.SHA1.hash(data: payload))
+                rsa = .rsaSignatureMessagePKCS1v15SHA1; ec = nil; rsaSuffix = 5; ecSuffix = 0
             case sha2OID + [1]:
                 result.digestAlgorithm = "SHA-256"; digest = Data(SHA256.hash(data: payload))
                 rsa = .rsaSignatureMessagePKCS1v15SHA256; ec = .ecdsaSignatureMessageX962SHA256; rsaSuffix = 11; ecSuffix = 2
@@ -203,8 +213,10 @@ enum CMSInspector {
             case sha2OID + [3]:
                 result.digestAlgorithm = "SHA-512"; digest = Data(SHA512.hash(data: payload))
                 rsa = .rsaSignatureMessagePKCS1v15SHA512; ec = .ecdsaSignatureMessageX962SHA512; rsaSuffix = 13; ecSuffix = 4
-            default: return result
+            default:
+                result.status = "Unsupported digest algorithm; not evaluated"; return result
             }
+            result.legacyDigest = digestOID == sha1OID
             result.contentDigestMatches = digest == declaredDigest
             result.evaluationStage = "Signer certificate selection"
             let matches = certificates.filter { cert in
@@ -223,7 +235,7 @@ enum CMSInspector {
             result.evaluationStage = "Signature algorithm support"
             let selected: SecKeyAlgorithm
             if sigOID == rsaOID + [1] || sigOID == rsaOID + [rsaSuffix] { selected = rsa }
-            else if sigOID == ecdsaOID + [ecSuffix] { selected = ec }
+            else if let ec = ec, sigOID == ecdsaOID + [ecSuffix] { selected = ec }
             else { result.status = "Unsupported signature algorithm"; return result }
             guard SecKeyIsAlgorithmSupported(key, .verify, selected) else {
                 result.status = "Unsupported key or signature algorithm"; return result
@@ -233,7 +245,7 @@ enum CMSInspector {
             result.basicCertificateTrust = CertificateInspector.inspect(signerData, additionalCertificates: certificates).offlineChain?.trusted
             result.evaluationStage = "Completed"
             result.status = result.contentDigestMatches == true && result.signatureMatches == true
-                ? "Payload digest and signer signature match"
+                ? (result.legacyDigest == true ? "Legacy SHA-1 payload digest and signer signature match; collision-weak" : "Payload digest and signer signature match")
                 : "Digest or signature mismatch"
         } catch { return result }
         #endif
