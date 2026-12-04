@@ -1,114 +1,254 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
+import Darwin
 
 @main struct SignLabApp: App {
     var body: some Scene { WindowGroup { Dashboard() } }
 }
 
-struct DiagnosticReport: Codable {
-    let schemaVersion: Int
-    let capturedAt: Date
-    let osVersion: String
-    let model: String
-    let bundleIdentifier: String
-    let version: String
-    let profile: ProfileSummary?
-    let profileStatus: String
-}
-
 struct Dashboard: View {
+    enum ImportKind { case profile, report }
     @State private var profile: ProfileSummary?
+    @State private var signature: SignatureSummary?
     @State private var status = "Not inspected"
+    @State private var signatureStatus = "Not inspected"
     @State private var importing = false
+    @State private var importKind: ImportKind = .profile
     @State private var reportText = ""
     @State private var showingExport = false
+    @State private var reports: [DiagnosticReport] = []
+    @State private var historyStatus = ""
+    @State private var historyAvailable = true
+    @State private var selectedBaseline: String?
+    @State private var busy = false
+    @State private var initialized = false
+    @State private var confirmClear = false
     private var appVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown" }
     private var bundleID: String { Bundle.main.bundleIdentifier ?? "Unknown" }
+    private var device: DeviceSummary {
+        var info = utsname(); uname(&info)
+        let hardware = withUnsafeBytes(of: &info.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        #if arch(arm64)
+        let arch = "arm64"
+        #elseif arch(x86_64)
+        let arch = "x86_64"
+        #else
+        let arch = "Unknown"
+        #endif
+        return DeviceSummary(hardwareModel: hardware, osBuildDescription: ProcessInfo.processInfo.operatingSystemVersionString, architecture: arch, physicalMemoryBytes: ProcessInfo.processInfo.physicalMemory)
+    }
     var body: some View {
         NavigationStack {
             List {
-                Section("Device & application") {
-                    LabeledContent("iOS", value: UIDevice.current.systemVersion)
-                    LabeledContent("Device", value: UIDevice.current.model)
-                    LabeledContent("SignLab", value: appVersion)
-                    LabeledContent("Bundle ID", value: bundleID)
-                }
-                Section("Provisioning inspection") {
-                    Button { inspectSelf() } label: { Label("Inspect SignLab", systemImage: "checkmark.shield") }
-                    Button { importing = true } label: { Label("Import provisioning profile", systemImage: "doc.badge.plus") }
-                    Text(status).font(.footnote).foregroundStyle(.secondary)
-                    if let p = profile {
-                        LabeledContent("Source", value: p.source)
-                        LabeledContent("Profile", value: p.name ?? "Unknown")
-                        LabeledContent("Application ID", value: p.appIdentifier ?? "Unknown")
-                        if let creation = p.creation { LabeledContent("Issued", value: creation.formatted(date: .abbreviated, time: .shortened)) }
-                        if let expiry = p.expiration {
-                            LabeledContent("Expires", value: expiry.formatted(date: .abbreviated, time: .shortened))
-                            TimelineView(.periodic(from: .now, by: 60)) { context in
-                                let remaining = expiry.timeIntervalSince(context.date)
-                                LabeledContent("Time remaining", value: remaining > 0 ? "\(Int(remaining / 86400))d \(Int(remaining.truncatingRemainder(dividingBy: 86400) / 3600))h \(Int(remaining.truncatingRemainder(dividingBy: 3600) / 60))m" : "Expired")
-                                    .foregroundStyle(remaining > 0 ? Color.primary : Color.red)
-                            }
-                        }
-                        LabeledContent("Authorized devices", value: String(p.deviceCount))
-                        LabeledContent("Certificates", value: String(p.certificateCount))
-                        LabeledContent("Debug entitlement", value: p.developmentDebugging.map { $0 ? "Yes" : "No" } ?? "Not specified")
-                        LabeledContent("All devices", value: p.allDevices.map { $0 ? "Yes" : "No" } ?? "Not specified")
-                        DisclosureGroup("Profile entitlement keys (\(p.entitlementKeys.count))") {
-                            ForEach(p.entitlementKeys, id: \.self) { Text($0).font(.footnote.monospaced()).textSelection(.enabled) }
-                        }
-                        Text(p.verification).font(.footnote).foregroundStyle(.secondary)
-                    }
-                }
-                Section("Research") {
-                    Button { prepareReport() } label: { Label("Review diagnostic export", systemImage: "square.and.arrow.up") }
-                    Text("Read-only, offline inspection. No signing credentials, device identifiers, network requests, or system modifications. Profile permissions are not necessarily the app's actual signed entitlements.").font(.footnote).foregroundStyle(.secondary)
+                deviceSection
+                provisioningSection
+                certificateSection
+                signatureSection
+                researchSection
+                Section("Research limitations") {
+                    Text("Read-only, offline diagnostics. No signing, renewal, device pairing or system modifications. Profile CMS authenticity and effective runtime entitlements are not verified. Exports include bundle IDs, profile UUIDs and fingerprints; review before sharing.").font(.footnote).foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("SignLab")
-            .onAppear { if status == "Not inspected" { inspectSelf() } }
+            .onAppear {
+                guard !initialized else { return }; initialized = true
+                do { reports = try ResearchStore.load() } catch { historyAvailable = false; historyStatus = "History could not be loaded. Original file preserved; clear history to reset." }
+                inspectSelf()
+            }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.data], allowsMultipleSelection: false) { result in
                 do {
-                    let urls = try result.get()
-                    guard let url = urls.first else { return }
-                    let scoped = url.startAccessingSecurityScopedResource()
-                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                    try readProfile(url, source: "Imported profile")
-                } catch { profile = nil; status = error.localizedDescription }
+                    guard let url = try result.get().first else { return }
+                    if importKind == .profile { inspectImported(url) }
+                    else {
+                        let scoped = url.startAccessingSecurityScopedResource(); defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                        let report = try ResearchStore.importReport(ResearchStore.boundedRead(url, limit: ResearchStore.maxReportBytes))
+                        store(report); selectedBaseline = report.id
+                    }
+                } catch { historyStatus = error.localizedDescription }
             }
             .sheet(isPresented: $showingExport) {
                 NavigationStack {
                     ScrollView { Text(reportText).font(.system(.footnote, design: .monospaced)).textSelection(.enabled).padding() }
-                        .navigationTitle("Diagnostic report")
-                        .navigationBarTitleDisplayMode(.inline)
+                        .navigationTitle("Diagnostic report").navigationBarTitleDisplayMode(.inline)
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) { Button("Done") { showingExport = false } }
                             ToolbarItem(placement: .primaryAction) { ShareLink(item: reportText) }
                         }
                 }
             }
+            .confirmationDialog("Delete all local research snapshots?", isPresented: $confirmClear, titleVisibility: .visible) {
+                Button("Delete history", role: .destructive) {
+                    do { try ResearchStore.save([]); reports = []; selectedBaseline = nil; historyAvailable = true; historyStatus = "History cleared." }
+                    catch { historyStatus = error.localizedDescription }
+                }
+            }
         }
+    }
+    private var deviceSection: some View {
+        Section("Device information") {
+            LabeledContent("iOS", value: UIDevice.current.systemVersion)
+            LabeledContent("OS build description", value: device.osBuildDescription)
+            LabeledContent("Hardware", value: device.hardwareModel)
+            LabeledContent("Architecture", value: device.architecture)
+            LabeledContent("Physical memory", value: ByteCountFormatter.string(fromByteCount: Int64(clamping: device.physicalMemoryBytes), countStyle: .memory))
+            LabeledContent("SignLab", value: appVersion)
+            LabeledContent("Bundle ID", value: bundleID)
+        }
+    }
+    private var provisioningSection: some View {
+        Section("Provisioning information") {
+            Button { inspectSelf() } label: { Label("Inspect SignLab", systemImage: "checkmark.shield") }.disabled(busy)
+            Button { importKind = .profile; importing = true } label: { Label("Import provisioning profile", systemImage: "doc.badge.plus") }.disabled(busy)
+            if busy { ProgressView("Inspecting…") }
+            Text(status).font(.footnote).foregroundStyle(.secondary)
+            if let p = profile {
+                LabeledContent("Source", value: p.source)
+                LabeledContent("Profile", value: p.name ?? "Unknown")
+                LabeledContent("Application ID", value: p.appIdentifier ?? "Unknown")
+                LabeledContent("Classification", value: p.classification ?? "Unknown")
+                LabeledContent("Profile UUID", value: p.profileUUID ?? "Unavailable")
+                if let c = p.creation { LabeledContent("Issued", value: displayDate(c)) }
+                if let e = p.expiration {
+                    LabeledContent("Expires", value: displayDate(e))
+                    if let c = p.creation { LabeledContent("Profile duration", value: String(format: "%.2f days", e.timeIntervalSince(c)/86400)) }
+                    TimelineView(.periodic(from: .now, by: 60)) { context in
+                        let s = e.timeIntervalSince(context.date)
+                        LabeledContent("Time remaining", value: s > 0 ? "\(Int(s/86400))d \(Int(s.truncatingRemainder(dividingBy: 86400)/3600))h \(Int(s.truncatingRemainder(dividingBy: 3600)/60))m" : "Expired").foregroundStyle(s > 0 ? Color.primary : .red)
+                    }
+                }
+                LabeledContent("Authorized devices", value: String(p.deviceCount))
+                LabeledContent("Certificates", value: String(p.certificateCount))
+                LabeledContent("Debug entitlement", value: p.developmentDebugging.map { $0 ? "Yes" : "No" } ?? "Not specified")
+                LabeledContent("All devices", value: p.allDevices.map { $0 ? "Yes" : "No" } ?? "Not specified")
+                DisclosureGroup("Profile entitlement keys (\(p.entitlementKeys.count))") { keysView(p.entitlementKeys) }
+                Text(p.verification).font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+    private var certificateSection: some View {
+        Section("Certificate information") {
+            if let certs = profile?.certificates, !certs.isEmpty {
+                ForEach(Array(certs.enumerated()), id: \.offset) { entry in
+                    DisclosureGroup("Certificate \(entry.offset + 1)") {
+                        let c = entry.element
+                        LabeledContent("Issuer", value: c.issuer ?? "Unavailable")
+                        LabeledContent("Valid from", value: displayDate(c.notBefore))
+                        LabeledContent("Valid until", value: displayDate(c.notAfter))
+                        if let end = c.notAfter, let expiry = profile?.expiration {
+                            LabeledContent("Certificate end vs. profile end", value: String(format: "%.2f days", end.timeIntervalSince(expiry)/86400))
+                        }
+                        Text(c.sha256 ?? "Fingerprint unavailable").font(.caption.monospaced()).textSelection(.enabled)
+                        Text(c.localTrust).font(.footnote)
+                        Text(c.metadataStatus).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                if let count = profile?.certificateCount, count > certs.count { Text("Only the first \(certs.count) certificates were inspected.").font(.footnote) }
+            } else { Text("No certificate metadata available.").foregroundStyle(.secondary) }
+        }
+    }
+    private var signatureSection: some View {
+        Section("Executable signature — SignLab only") {
+            Text(signatureStatus).font(.footnote).foregroundStyle(.secondary)
+            if let s = signature {
+                LabeledContent("Format", value: s.format)
+                LabeledContent("CPU", value: s.architecture)
+                LabeledContent("Signature metadata", value: s.signaturePresent ? "Present" : "Not present")
+                if let n = s.signatureBytes { LabeledContent("Signature size", value: "\(n) bytes") }
+                LabeledContent("DER entitlements", value: s.derEntitlementsPresent.map { $0 ? "Present; not decoded" : "Not present" } ?? "Unavailable")
+                if let k = s.xmlEntitlementKeys {
+                    DisclosureGroup("Signed XML entitlement keys (\(k.count))") { keysView(k) }
+                    if let p = profile, p.source == "SignLab embedded profile" {
+                        DisclosureGroup("Compare XML and profile keys") {
+                            Text("Profile-only keys").font(.caption)
+                            keysView(Array(Set(p.entitlementKeys).subtracting(k)).sorted())
+                            Text("XML-only keys").font(.caption)
+                            keysView(Array(Set(k).subtracting(p.entitlementKeys)).sorted())
+                            Text("Differences are informational, not a signing verdict.").font(.caption)
+                        }
+                    }
+                } else { Text("XML entitlement list unavailable; this does not establish that there are no entitlements.").font(.footnote) }
+                if let hash = s.executableSHA256 { DisclosureGroup("Executable SHA-256") { Text(hash).font(.caption.monospaced()).textSelection(.enabled) } }
+                Text(s.verification).font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+    private var researchSection: some View {
+        Section("Research history") {
+            Button { let report = makeReport(); store(report) } label: { Label("Save diagnostic snapshot", systemImage: "tray.and.arrow.down") }.disabled(busy || !historyAvailable)
+            Button { importKind = .report; importing = true } label: { Label("Import earlier diagnostic JSON", systemImage: "doc.badge.plus") }.disabled(busy || !historyAvailable)
+            Button { prepareReport(makeReport()) } label: { Label("Review diagnostic export", systemImage: "square.and.arrow.up") }.disabled(busy)
+            if !historyStatus.isEmpty { Text(historyStatus).font(.footnote).foregroundStyle(.secondary) }
+            if !reports.isEmpty {
+                Picker("Comparison baseline", selection: $selectedBaseline) {
+                    Text("None").tag(String?.none)
+                    ForEach(reports) { r in Text("\(r.version) · \(displayDate(r.capturedAt))").tag(Optional(r.id)) }
+                }
+                if let base = reports.first(where: { $0.id == selectedBaseline }) {
+                    let comparison = ResearchComparison.compare(base, makeReport())
+                    DisclosureGroup("Compare baseline with current inspection") {
+                        ForEach(comparison) { c in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(c.field).font(.subheadline.weight(.medium))
+                                Text("Before: \(c.before)").font(.caption).foregroundStyle(.secondary)
+                                Text("Now: \(c.after)").font(.caption).foregroundStyle(c.changed ? Color.orange : Color.secondary)
+                            }
+                        }
+                    }
+                    Button("Export selected snapshot") { prepareReport(base) }
+                }
+                Text("\(reports.count) / \(ResearchStore.maxReports) local snapshots. Oldest snapshots are removed when the limit is reached.").font(.caption).foregroundStyle(.secondary)
+            }
+            if !reports.isEmpty || !historyAvailable { Button("Clear history", role: .destructive) { confirmClear = true } }
+        }
+    }
+    private func displayDate(_ date: Date?) -> String { date?.formatted(date: .abbreviated, time: .shortened) ?? "Unavailable" }
+    private func keysView(_ keys: [String]) -> some View {
+        Group { if keys.isEmpty { Text("None") } else { ForEach(keys, id: \.self) { Text($0).font(.footnote.monospaced()).textSelection(.enabled) } } }
     }
     private func inspectSelf() {
-        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision") else {
-            profile = nil; status = "No embedded provisioning profile found. This does not establish the app's trust status."; return
+        busy = true
+        let profileURL = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision")
+        let exe = Bundle.main.executableURL
+        Task {
+            let result = await Task.detached(priority: .userInitiated) { () -> (ProfileSummary?, String, SignatureSummary?, String) in
+                var p: ProfileSummary?, s: SignatureSummary?
+                var ps = "No embedded profile found.", ss = "Executable unavailable."
+                if let url = profileURL {
+                    do { p = try ProfileInspector.inspect(ResearchStore.boundedRead(url, limit: 8*1024*1024), source: "SignLab embedded profile"); ps = "Profile metadata extracted; CMS authenticity not verified." }
+                    catch { ps = error.localizedDescription }
+                }
+                if let url = exe {
+                    do { s = try ExecutableInspector.inspect(ResearchStore.boundedRead(url, limit: ExecutableInspector.maxBytes)); ss = "Static signature metadata extracted." }
+                    catch { ss = "Signature inspection unavailable: \(error.localizedDescription)" }
+                }
+                return (p, ps, s, ss)
+            }.value
+            profile = result.0; status = result.1; signature = result.2; signatureStatus = result.3; busy = false
         }
-        do { try readProfile(url, source: "SignLab embedded profile") }
-        catch { profile = nil; status = error.localizedDescription }
     }
-    private func readProfile(_ url: URL, source: String) throws {
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        let data = try handle.read(upToCount: 8 * 1024 * 1024 + 1) ?? Data()
-        profile = try ProfileInspector.inspect(data, source: source)
-        status = "Profile metadata extracted; authenticity not verified."
+    private func inspectImported(_ url: URL) {
+        busy = true
+        Task {
+            let result = await Task.detached(priority: .userInitiated) { () -> (ProfileSummary?, String) in
+                let scoped = url.startAccessingSecurityScopedResource(); defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                do { return (try ProfileInspector.inspect(ResearchStore.boundedRead(url, limit: 8*1024*1024), source: "Imported profile"), "Imported profile metadata extracted; CMS authenticity not verified.") }
+                catch { return (nil, error.localizedDescription) }
+            }.value
+            profile = result.0; status = result.1; busy = false
+        }
     }
-    private func prepareReport() {
-        let report = DiagnosticReport(schemaVersion: 1, capturedAt: .now, osVersion: UIDevice.current.systemVersion, model: UIDevice.current.model, bundleIdentifier: bundleID, version: appVersion, profile: profile, profileStatus: status)
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]; encoder.dateEncodingStrategy = .iso8601
-        // Profile names can contain personal information; review before sharing.
-        do { reportText = String(decoding: try encoder.encode(report), as: UTF8.self); showingExport = true }
-        catch { status = "Report generation failed." }
+    private func makeReport() -> DiagnosticReport {
+        DiagnosticReport(schemaVersion: 2, capturedAt: .now, osVersion: UIDevice.current.systemVersion, model: UIDevice.current.model, bundleIdentifier: bundleID, version: appVersion, profile: profile, profileStatus: status, device: device, signature: signature, signatureStatus: signatureStatus)
+    }
+    private func store(_ report: DiagnosticReport) {
+        guard historyAvailable else { return }
+        let updated = ResearchStore.adding(report, to: reports)
+        do { try ResearchStore.save(updated); reports = updated; historyStatus = "Snapshot saved." }
+        catch { historyStatus = "Snapshot not saved: \(error.localizedDescription)" }
+    }
+    private func prepareReport(_ report: DiagnosticReport) {
+        do { reportText = String(decoding: try ResearchStore.encoder().encode(report), as: UTF8.self); showingExport = true }
+        catch { historyStatus = "Report generation failed." }
     }
 }
