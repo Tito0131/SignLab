@@ -25,3 +25,6 @@ Read-only primary CodeDirectory SHA-256 or truncated SHA-256 code-page consisten
 
 ## 0.0.4
 Primary and alternate CodeDirectory code-page consistency checks now support SHA-1 (legacy inspection only), SHA-256, truncated SHA-256, and SHA-384 for supported layouts. Embedded XML and DER entitlement blob hashes are compared with declared slots when available; no raw entitlement values are exported. Schema 4 remains backward compatible with schemas 1–3. No CMS signature verification, certificate chain completion, DER value decoding, executable modification, or signing-policy changes. Preserve the original 0.0.3 IPA for its controlled renewal experiment before installing this version.
+
+## 0.0.5
+Adds offline basic X.509 chain diagnostics using the system trust evaluator with network fetching disabled and unchanged default trust anchors. Records error domain/code, chain length, and bounded issuer/validity/fingerprint metadata. Separately inventories unverified provisioning CMS CertificateSet choices; does not establish signer identity or authenticate CMS. Schema 5 accepts previous schemas. No signing or policy modifications.
