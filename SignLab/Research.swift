@@ -144,6 +144,8 @@ struct SignatureSummary: Codable {
     var codeDirectory: CodeDirectorySummary? = nil
     var alternateCodeDirectories: [CodeDirectorySummary]? = nil
     var alternateDirectoryFailures: Int? = nil
+    var executableCMSInventory: CMSCertificateInventory? = nil
+    var executableCMSInventoryStatus: String? = nil
 }
 
 struct CodeDirectorySummary: Codable {
@@ -281,6 +283,8 @@ enum ExecutableInspector {
         var alternateSummaries: [CodeDirectorySummary] = []
         var alternateFailures = 0
         var cmsPresent = false
+        var executableCMSInventory: CMSCertificateInventory? = nil
+        var cmsInventoryStatus: String? = nil
         var directorySummary: CodeDirectorySummary? = nil
         if let r = range {
             let start = r.lowerBound
@@ -304,6 +308,16 @@ enum ExecutableInspector {
                     } else { alternateFailures += 1 }
                 } else if slot == 0x10000 {
                     cmsPresent = magic == 0xfade0b01
+                    if cmsPresent {
+                        do {
+                            guard len <= 8 * 1024 * 1024 + 8 else { throw ProfileError.tooLarge }
+                            let payload = Data(data[(data.startIndex+blob+8)..<(data.startIndex+blob+len)])
+                            executableCMSInventory = try ProfileInspector.detachedCMSInventory(payload)
+                            cmsInventoryStatus = "Unverified executable CMS inventory extracted"
+                        } catch {
+                            cmsInventoryStatus = "Executable CMS inventory unavailable: unsupported or malformed encoding"
+                        }
+                    } else { cmsInventoryStatus = "Unsupported CMS wrapper" }
                 } else if slot == 5 {
                     guard magic == 0xfade7171, len <= 1024*1024 else { throw ProfileError.invalid }
                     let plist = Data(data[(data.startIndex+blob+8)..<(data.startIndex+blob+len)])
@@ -330,7 +344,7 @@ enum ExecutableInspector {
         #if canImport(CryptoKit)
         hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         #endif
-        return SignatureSummary(format: "Mach-O 64-bit", architecture: arch, signaturePresent: range != nil, signatureBytes: range?.count, xmlEntitlementKeys: keys, derEntitlementsPresent: der, executableSHA256: hash, verification: "Static metadata and limited CodeDirectory and entitlement blob consistency only; CMS authenticity, full signature integrity and effective runtime entitlements not verified.", codeDirectory: directorySummary, alternateCodeDirectories: range == nil ? nil : alternateSummaries, alternateDirectoryFailures: range == nil ? nil : alternateFailures)
+        return SignatureSummary(format: "Mach-O 64-bit", architecture: arch, signaturePresent: range != nil, signatureBytes: range?.count, xmlEntitlementKeys: keys, derEntitlementsPresent: der, executableSHA256: hash, verification: "Static metadata and limited CodeDirectory and entitlement blob consistency only; CMS authenticity, full signature integrity and effective runtime entitlements not verified.", codeDirectory: directorySummary, alternateCodeDirectories: range == nil ? nil : alternateSummaries, alternateDirectoryFailures: range == nil ? nil : alternateFailures, executableCMSInventory: executableCMSInventory, executableCMSInventoryStatus: cmsInventoryStatus)
     }
 }
 
@@ -407,7 +421,7 @@ enum ResearchStore {
     static func importReport(_ data: Data) throws -> DiagnosticReport {
         guard data.count <= maxReportBytes else { throw ProfileError.tooLarge }
         let r = try decoder().decode(DiagnosticReport.self, from: data)
-        guard [1, 2, 3, 4, 5, 6].contains(r.schemaVersion), r.capturedAt.timeIntervalSince1970.isFinite else { throw ProfileError.invalid }
+        guard [1, 2, 3, 4, 5, 6, 7].contains(r.schemaVersion), r.capturedAt.timeIntervalSince1970.isFinite else { throw ProfileError.invalid }
         return r
     }
     static func adding(_ r: DiagnosticReport, to existing: [DiagnosticReport]) -> [DiagnosticReport] {
