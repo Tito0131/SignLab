@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 #if canImport(CryptoKit)
 import CryptoKit
 #endif
@@ -154,6 +155,56 @@ struct SignatureSummary: Codable {
     var executableCMSInventory: CMSCertificateInventory? = nil
     var executableCMSInventoryStatus: String? = nil
     var matchedDeveloperCertificateChecks: [CertificateSummary]? = nil
+    var entitlementValueComparison: [EntitlementValueComparison]? = nil
+}
+
+struct EntitlementValueComparison: Codable {
+    let key: String
+    let status: String
+}
+
+// Exact property-list value comparison, not a provisioning authorization decision.
+// No wildcard expansion or raw entitlement values are exported.
+enum EntitlementValueInspector {
+    static func compare(profile: [String: Any], executable: [String: Any]) -> [EntitlementValueComparison] {
+        Set(profile.keys).union(executable.keys).sorted().map { key in
+            let status: String
+            if let a = profile[key], let b = executable[key] {
+                status = equal(a, b, depth: 0).map { $0 ? "Exact match" : "Different" } ?? "Not evaluated"
+            } else { status = profile[key] == nil ? "Executable only" : "Profile only" }
+            return EntitlementValueComparison(key: key, status: status)
+        }
+    }
+    private static func equal(_ a: Any, _ b: Any, depth: Int) -> Bool? {
+        guard depth < 32 else { return nil }
+        if let a = a as? [String: Any], let b = b as? [String: Any] {
+            guard Set(a.keys) == Set(b.keys) else { return false }
+            var unknown = false
+            for key in a.keys {
+                guard let left = a[key], let right = b[key] else { return nil }
+                if let result = equal(left, right, depth: depth + 1) { if !result { return false } } else { unknown = true }
+            }
+            return unknown ? nil : true
+        }
+        if let a = a as? [Any], let b = b as? [Any] {
+            guard a.count == b.count else { return false }
+            var unknown = false
+            for (left, right) in zip(a, b) {
+                if let result = equal(left, right, depth: depth + 1) { if !result { return false } } else { unknown = true }
+            }
+            return unknown ? nil : true
+        }
+        if let a = a as? NSNumber, let b = b as? NSNumber {
+            let aBool = CFGetTypeID(a) == CFBooleanGetTypeID()
+            let bBool = CFGetTypeID(b) == CFBooleanGetTypeID()
+            guard aBool == bBool else { return false }
+            return a.isEqual(to: b)
+        }
+        if let a = a as? String, let b = b as? String { return a.utf8.elementsEqual(b.utf8) }
+        if let a = a as? Data, let b = b as? Data { return a == b }
+        if let a = a as? Date, let b = b as? Date { return a == b }
+        return false
+    }
 }
 
 struct CodeDirectorySummary: Codable {
@@ -257,7 +308,7 @@ enum ExecutableInspector {
     // Only the installed application's own, thin 64-bit Mach-O is inspected.
     // No executable is run, changed, or loaded from an imported file.
     static let maxBytes = 64 * 1024 * 1024
-    static func inspect(_ data: Data, developerCertificateFingerprints: Set<String> = []) throws -> SignatureSummary {
+    static func inspect(_ data: Data, developerCertificateFingerprints: Set<String> = [], profileEntitlements: [String: Any]? = nil) throws -> SignatureSummary {
         guard data.count <= maxBytes else { throw ProfileError.tooLarge }
         func u32(_ offset: Int, big: Bool = false) throws -> UInt32 {
             guard offset >= 0, offset <= data.count - 4 else { throw ProfileError.invalid }
@@ -294,6 +345,7 @@ enum ExecutableInspector {
         var executableCMSInventory: CMSCertificateInventory? = nil
         var cmsInventoryStatus: String? = nil
         var matchedDeveloperChecks: [CertificateSummary]? = nil
+        var valueComparison: [EntitlementValueComparison]? = nil
         var directorySummary: CodeDirectorySummary? = nil
         if let r = range {
             let start = r.lowerBound
@@ -347,6 +399,9 @@ enum ExecutableInspector {
                     let plist = Data(data[(data.startIndex+blob+8)..<(data.startIndex+blob+len)])
                     guard let values = try PropertyListSerialization.propertyList(from: plist, options: [], format: nil) as? [String: Any] else { throw ProfileError.invalid }
                     keys = values.keys.sorted()
+                    if let profileEntitlements = profileEntitlements {
+                        valueComparison = EntitlementValueInspector.compare(profile: profileEntitlements, executable: values)
+                    }
                     entitlementBlobs[5] = Data(data[(data.startIndex+blob)..<(data.startIndex+blob+len)])
                 } else if slot == 7 {
                     guard magic == 0xfade7172, len <= 1024*1024 else { throw ProfileError.invalid }; der = true
@@ -368,7 +423,7 @@ enum ExecutableInspector {
         #if canImport(CryptoKit)
         hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         #endif
-        return SignatureSummary(format: "Mach-O 64-bit", architecture: arch, signaturePresent: range != nil, signatureBytes: range?.count, xmlEntitlementKeys: keys, derEntitlementsPresent: der, executableSHA256: hash, verification: "Static metadata and limited CodeDirectory and entitlement blob consistency only; CMS authenticity, full signature integrity and effective runtime entitlements not verified.", codeDirectory: directorySummary, alternateCodeDirectories: range == nil ? nil : alternateSummaries, alternateDirectoryFailures: range == nil ? nil : alternateFailures, executableCMSInventory: executableCMSInventory, executableCMSInventoryStatus: cmsInventoryStatus, matchedDeveloperCertificateChecks: matchedDeveloperChecks)
+        return SignatureSummary(format: "Mach-O 64-bit", architecture: arch, signaturePresent: range != nil, signatureBytes: range?.count, xmlEntitlementKeys: keys, derEntitlementsPresent: der, executableSHA256: hash, verification: "Static metadata and limited CodeDirectory and entitlement blob consistency only; CMS authenticity, full signature integrity and effective runtime entitlements not verified.", codeDirectory: directorySummary, alternateCodeDirectories: range == nil ? nil : alternateSummaries, alternateDirectoryFailures: range == nil ? nil : alternateFailures, executableCMSInventory: executableCMSInventory, executableCMSInventoryStatus: cmsInventoryStatus, matchedDeveloperCertificateChecks: matchedDeveloperChecks, entitlementValueComparison: valueComparison)
     }
 }
 
@@ -445,7 +500,7 @@ enum ResearchStore {
     static func importReport(_ data: Data) throws -> DiagnosticReport {
         guard data.count <= maxReportBytes else { throw ProfileError.tooLarge }
         let r = try decoder().decode(DiagnosticReport.self, from: data)
-        guard [1, 2, 3, 4, 5, 6, 7, 8].contains(r.schemaVersion), r.capturedAt.timeIntervalSince1970.isFinite else { throw ProfileError.invalid }
+        guard [1, 2, 3, 4, 5, 6, 7, 8, 9].contains(r.schemaVersion), r.capturedAt.timeIntervalSince1970.isFinite else { throw ProfileError.invalid }
         return r
     }
     static func adding(_ r: DiagnosticReport, to existing: [DiagnosticReport]) -> [DiagnosticReport] {
