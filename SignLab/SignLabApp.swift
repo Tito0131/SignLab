@@ -322,6 +322,17 @@ struct Dashboard: View {
                         Text("Matches the installed app's embedded profile certificate by fingerprint. CMS entries are supplied as untrusted candidates only; default system anchors remain unchanged. This is basic X.509 validation, not CMS authentication or iOS launch authorization.").font(.caption).foregroundStyle(.secondary)
                     }
                 }
+                if let comparison = s.entitlementValueComparison {
+                    DisclosureGroup("Embedded entitlement value comparison") {
+                        ForEach(comparison, id: \.key) { result in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(result.key).font(.caption.monospaced())
+                                Text(result.status).font(.footnote)
+                            }
+                        }
+                        Text("Exact property-list equality only; differences can be legitimate. Raw values are not exported. This compares the installed app's embedded profile with its XML signature, not effective runtime permissions.").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 Text(s.verification).font(.footnote).foregroundStyle(.secondary)
             }
         }
@@ -385,15 +396,19 @@ struct Dashboard: View {
         Task {
             let result = await Task.detached(priority: .userInitiated) { () -> (ProfileSummary?, String, SignatureSummary?, String) in
                 var p: ProfileSummary?, s: SignatureSummary?
+                var profileEntitlements: [String: Any]? = nil
                 var ps = "No embedded profile found.", ss = "Executable unavailable."
                 if let url = profileURL {
-                    do { p = try ProfileInspector.inspect(ResearchStore.boundedRead(url, limit: 8*1024*1024), source: "SignLab embedded profile"); ps = "Profile metadata extracted; CMS authenticity not verified." }
+                    do {
+                        p = try ProfileInspector.inspect(ResearchStore.boundedRead(url, limit: 8*1024*1024), source: "SignLab embedded profile") { profileEntitlements = $0 }
+                        ps = "Profile metadata extracted; CMS authenticity not verified."
+                    }
                     catch { ps = error.localizedDescription }
                 }
                 if let url = exe {
                     do {
                         let fingerprints = Set(p?.certificates?.compactMap(\.sha256) ?? [])
-                        s = try ExecutableInspector.inspect(ResearchStore.boundedRead(url, limit: ExecutableInspector.maxBytes), developerCertificateFingerprints: fingerprints)
+                        s = try ExecutableInspector.inspect(ResearchStore.boundedRead(url, limit: ExecutableInspector.maxBytes), developerCertificateFingerprints: fingerprints, profileEntitlements: profileEntitlements)
                         ss = "Static signature metadata extracted."
                     }
                     catch { ss = "Signature inspection unavailable: \(error.localizedDescription)" }
@@ -415,7 +430,7 @@ struct Dashboard: View {
         }
     }
     private func makeReport() -> DiagnosticReport {
-        DiagnosticReport(schemaVersion: 8, capturedAt: .now, osVersion: UIDevice.current.systemVersion, model: UIDevice.current.model, bundleIdentifier: bundleID, version: appVersion, profile: profile, profileStatus: status, device: device, signature: signature, signatureStatus: signatureStatus, persistenceMarker: persistenceMarker.isEmpty ? nil : persistenceMarker, persistenceMarkerCreatedAt: persistenceMarkerTime > 0 && !persistenceMarker.isEmpty ? Date(timeIntervalSince1970: persistenceMarkerTime) : nil)
+        DiagnosticReport(schemaVersion: 9, capturedAt: .now, osVersion: UIDevice.current.systemVersion, model: UIDevice.current.model, bundleIdentifier: bundleID, version: appVersion, profile: profile, profileStatus: status, device: device, signature: signature, signatureStatus: signatureStatus, persistenceMarker: persistenceMarker.isEmpty ? nil : persistenceMarker, persistenceMarkerCreatedAt: persistenceMarkerTime > 0 && !persistenceMarker.isEmpty ? Date(timeIntervalSince1970: persistenceMarkerTime) : nil)
     }
     private func store(_ report: DiagnosticReport) {
         guard historyAvailable else { return }
