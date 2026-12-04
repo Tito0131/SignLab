@@ -26,6 +26,7 @@ struct CMSCertificateInventory: Codable {
     let x509ChoiceCount: Int
     let otherChoiceCount: Int
     let status: String
+    var members: [ChainMember]? = nil
 }
 
 enum ProfileError: LocalizedError {
@@ -68,18 +69,25 @@ enum ProfileInspector {
             return CMSCertificateInventory(x509ChoiceCount: 0, otherChoiceCount: 0, status: "CertificateSet not present")
         }
         var x509 = 0, other = 0
+        var members: [ChainMember] = []
         do {
             var set = DERReader(bytes: try signed.node(0xa0))
             while set.offset < set.bytes.count {
                 guard x509 + other < 128 else { throw ProfileError.tooLarge }
                 let tag = set.bytes[set.offset]
                 guard tag == 0x30 || (0xa0...0xa3).contains(tag) else { throw ProfileError.invalid }
+                let start = set.offset
                 _ = try set.node(tag)
-                if tag == 0x30 { x509 += 1 } else { other += 1 }
+                if tag == 0x30 {
+                    x509 += 1
+                    if members.count < 16 && set.offset - start <= 1024 * 1024 {
+                        members.append(CertificateInspector.inventoryMember(Data(set.bytes[start..<set.offset])))
+                    }
+                } else { other += 1 }
             }
-            return CMSCertificateInventory(x509ChoiceCount: x509, otherChoiceCount: other, status: "Unverified certificate choices inventoried")
+            return CMSCertificateInventory(x509ChoiceCount: x509, otherChoiceCount: other, status: "Unverified certificate choices inventoried", members: members)
         } catch {
-            return CMSCertificateInventory(x509ChoiceCount: x509, otherChoiceCount: other, status: "Partial or malformed certificate inventory")
+            return CMSCertificateInventory(x509ChoiceCount: x509, otherChoiceCount: other, status: "Partial or malformed certificate inventory", members: members)
         }
     }
     static func inspect(_ data: Data, source: String) throws -> ProfileSummary {
