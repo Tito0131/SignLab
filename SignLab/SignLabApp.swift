@@ -211,9 +211,37 @@ struct Dashboard: View {
                         }
                         LabeledContent("CMS container", value: cd.cmsContainerPresent ? "Present; not verified" : "Not detected")
                         Text(cd.integrityStatus).font(.footnote)
+                        if let checks = cd.entitlementSlotChecks {
+                            ForEach(checks, id: \.slot) { check in
+                                LabeledContent(check.slot == 5 ? "XML entitlement hash" : "DER entitlement hash", value: check.status)
+                            }
+                        }
                         Text("A match checks consistency only, not Apple's trust or launch authorization.").font(.caption).foregroundStyle(.secondary)
                     }
                 } else { Text("Primary CodeDirectory analysis unavailable.").font(.footnote) }
+                if let alternates = s.alternateCodeDirectories {
+                    DisclosureGroup("Alternate CodeDirectories (\(alternates.count))") {
+                        if alternates.isEmpty { Text("No supported alternate directory parsed.").font(.footnote) }
+                        ForEach(Array(alternates.enumerated()), id: \.offset) { entry in
+                            let cd = entry.element
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(cd.hashAlgorithm).font(.headline)
+                                LabeledContent("Format", value: cd.formatVersion)
+                                LabeledContent("Declared code slots", value: String(cd.codeSlotCount))
+                                if let matching = cd.matchingCodeSlots { LabeledContent("Matching hashes", value: "\(matching) / \(cd.codeSlotCount)") }
+                                Text(cd.integrityStatus).font(.footnote)
+                                if let checks = cd.entitlementSlotChecks {
+                                    ForEach(checks, id: \.slot) { check in
+                                        LabeledContent(check.slot == 5 ? "XML entitlement hash" : "DER entitlement hash", value: check.status)
+                                    }
+                                }
+                            }
+                        }
+                        if let failures = s.alternateDirectoryFailures, failures > 0 {
+                            Text("\(failures) alternate directories could not be parsed.").font(.footnote)
+                        }
+                    }
+                }
                 Text(s.verification).font(.footnote).foregroundStyle(.secondary)
             }
         }
@@ -303,7 +331,7 @@ struct Dashboard: View {
         }
     }
     private func makeReport() -> DiagnosticReport {
-        DiagnosticReport(schemaVersion: 3, capturedAt: .now, osVersion: UIDevice.current.systemVersion, model: UIDevice.current.model, bundleIdentifier: bundleID, version: appVersion, profile: profile, profileStatus: status, device: device, signature: signature, signatureStatus: signatureStatus, persistenceMarker: persistenceMarker.isEmpty ? nil : persistenceMarker, persistenceMarkerCreatedAt: persistenceMarkerTime > 0 && !persistenceMarker.isEmpty ? Date(timeIntervalSince1970: persistenceMarkerTime) : nil)
+        DiagnosticReport(schemaVersion: 4, capturedAt: .now, osVersion: UIDevice.current.systemVersion, model: UIDevice.current.model, bundleIdentifier: bundleID, version: appVersion, profile: profile, profileStatus: status, device: device, signature: signature, signatureStatus: signatureStatus, persistenceMarker: persistenceMarker.isEmpty ? nil : persistenceMarker, persistenceMarkerCreatedAt: persistenceMarkerTime > 0 && !persistenceMarker.isEmpty ? Date(timeIntervalSince1970: persistenceMarkerTime) : nil)
     }
     private func store(_ report: DiagnosticReport) {
         guard historyAvailable else { return }
