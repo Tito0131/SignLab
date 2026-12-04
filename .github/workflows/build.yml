@@ -46,7 +46,7 @@ jobs:
         run: |
           mkdir -p dist/Payload
           cp -R build/Build/Products/Release-iphoneos/SignLab.app dist/Payload/
-          xcrun lipo -verify_arch arm64 dist/Payload/SignLab.app/SignLab
+          xcrun lipo dist/Payload/SignLab.app/SignLab -verify_arch arm64
           cd dist
           /usr/bin/zip -qry SignLab-0.0.1.ipa Payload
           /usr/bin/unzip -tq SignLab-0.0.1.ipa
