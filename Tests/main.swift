@@ -196,3 +196,22 @@ let diagnosticEight = DiagnosticReport(schemaVersion: 8, capturedAt: experiment.
 let decodedEight = try ResearchStore.importReport(ResearchStore.encoder().encode(diagnosticEight))
 precondition(decodedEight.signature?.matchedDeveloperCertificateChecks?.isEmpty == true)
 print("In-memory CMS candidate extraction, fingerprint selection and schema 8 compatibility tests passed.")
+
+
+let comparisonNine = EntitlementValueInspector.compare(profile: ["same": ["PRIVATE"], "different": true, "profileOnly": "PRIVATE", "nested": ["x": [1, 2]]], executable: ["same": ["PRIVATE"], "different": 1, "executableOnly": "PRIVATE", "nested": ["x": [1, 2]]])
+let statusesNine = Dictionary(uniqueKeysWithValues: comparisonNine.map { ($0.key, $0.status) })
+precondition(statusesNine["same"] == "Exact match")
+precondition(statusesNine["different"] == "Different")
+precondition(statusesNine["profileOnly"] == "Profile only")
+precondition(statusesNine["executableOnly"] == "Executable only")
+precondition(statusesNine["nested"] == "Exact match")
+var capturedEntitlementsNine: [String: Any]? = nil
+_ = try ProfileInspector.inspect(cms, source: "test") { capturedEntitlementsNine = $0 }
+let comparedNine = try ExecutableInspector.inspect(executable, profileEntitlements: capturedEntitlementsNine)
+precondition(comparedNine.entitlementValueComparison?.first { $0.key == "get-task-allow" }?.status == "Exact match")
+let diagnosticNine = DiagnosticReport(schemaVersion: 9, capturedAt: experiment.capturedAt, osVersion: experiment.osVersion, model: experiment.model, bundleIdentifier: experiment.bundleIdentifier, version: "0.0.9", profile: p, profileStatus: "test", device: nil, signature: comparedNine, signatureStatus: "test")
+let bytesNine = try ResearchStore.encoder().encode(diagnosticNine)
+let decodedNine = try ResearchStore.importReport(bytesNine)
+precondition(decodedNine.signature?.entitlementValueComparison?.count == 2)
+precondition(!String(decoding: try! JSONEncoder().encode(comparisonNine), as: UTF8.self).contains("PRIVATE"))
+print("Static entitlement comparison, privacy and schema 9 compatibility tests passed.")
