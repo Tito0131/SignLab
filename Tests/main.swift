@@ -353,3 +353,13 @@ let reportFourteen = DiagnosticReport(schemaVersion: 14, capturedAt: issueEleven
 let decodedFourteen = try ResearchStore.importReport(ResearchStore.encoder().encode(reportFourteen))
 precondition(decodedFourteen.profile?.cmsCheck?.signatureMatches == nil)
 print("CMS subset, malformed-input handling and schema 14 compatibility tests passed.")
+
+#if canImport(Security) && canImport(CryptoKit)
+precondition(CMSInspector.inspect(Data([0x30, 0x80])).evaluationStage == "ContentInfo")
+precondition(incompleteFourteen.evaluationStage == "Certificate set")
+#endif
+let reportFifteen = DiagnosticReport(schemaVersion: 15, capturedAt: issueEleven, osVersion: "test", model: "iPhone", bundleIdentifier: "example.signlab", version: "0.0.15", profile: p, profileStatus: "test", device: nil, signature: signatureThirteen, signatureStatus: "test")
+let decodedFifteen = try ResearchStore.importReport(ResearchStore.encoder().encode(reportFifteen))
+precondition(decodedFifteen.schemaVersion == 15)
+precondition(decodedFifteen.profile?.cmsCheck?.evaluationStage == p.cmsCheck?.evaluationStage)
+print("CMS stage reporting and schema 15 compatibility tests passed.")
