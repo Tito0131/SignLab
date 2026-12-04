@@ -28,3 +28,6 @@ Primary and alternate CodeDirectory code-page consistency checks now support SHA
 
 ## 0.0.5
 Adds offline basic X.509 chain diagnostics using the system trust evaluator with network fetching disabled and unchanged default trust anchors. Records error domain/code, chain length, and bounded issuer/validity/fingerprint metadata. Separately inventories unverified provisioning CMS CertificateSet choices; does not establish signer identity or authenticate CMS. Schema 5 accepts previous schemas. No signing or policy modifications.
+
+## 0.0.6
+Displays the platform's descriptive trust error and bounded metadata (issuer, validity and SHA-256) of up to 16 unverified X.509 entries in the provisioning CMS certificate inventory. No certificates are installed, no trust anchors or policies are changed, and no CMS authenticity is claimed. Schema 6 imports earlier reports.
