@@ -53,6 +53,7 @@ struct Dashboard: View {
                 certificateSection
                 signatureSection
                 renewalSection
+                lifecycleSection
                 researchSection
                 Section("Research limitations") {
                     Text("Read-only, offline diagnostics. No signing, renewal, device pairing or system modifications. Profile CMS authenticity and effective runtime entitlements are not verified. Exports include bundle IDs, profile UUIDs and fingerprints; review before sharing.").font(.footnote).foregroundStyle(.secondary)
@@ -369,6 +370,46 @@ struct Dashboard: View {
             }
         }
     }
+    private var lifecycleSection: some View {
+        Section("Authorization lifecycle research") {
+            if let lifecycle = LifecycleInspector.inspect(profile, at: Date()) {
+                LabeledContent("Profile date status", value: lifecycle.actual.state)
+                if let validity = lifecycle.validitySeconds {
+                    LabeledContent("Declared lifespan", value: String(format: "%.2f days", validity / 86400))
+                }
+                DisclosureGroup("Simulated expiration timeline") {
+                    ForEach(lifecycle.simulated) { sample in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(sample.label).font(.subheadline.weight(.medium))
+                            Text(sample.state).font(.footnote)
+                            Text(displayDate(sample.evaluatedAt)).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Text(lifecycle.note).font(.caption).foregroundStyle(.secondary)
+            } else { Text("Inspect a profile to evaluate its declared validity dates.").font(.footnote) }
+            if let evidence = makeReport().renewalComparison {
+                DisclosureGroup("Automatic renewal comparison") {
+                    LabeledContent("Baseline", value: evidence.baselineVersion)
+                    LabeledContent("Captured", value: displayDate(evidence.baselineCapturedAt))
+                    LabeledContent("Same version", value: evidence.sameVersion ? "Yes" : "No")
+                    if let delta = evidence.expirationExtensionSeconds {
+                        LabeledContent("Expiration change", value: String(format: "%+.0f seconds", delta))
+                    }
+                    LabeledContent("New profile fingerprint", value: yesNo(evidence.profileFingerprintChanged))
+                    LabeledContent("New profile UUID", value: yesNo(evidence.profileUUIDChanged))
+                    LabeledContent("Same certificate fingerprints", value: yesNo(evidence.certificateFingerprintsUnchanged))
+                    LabeledContent("Same pre-signature bytes", value: yesNo(evidence.preSignatureRegionUnchanged))
+                    LabeledContent("Signature region changed", value: yesNo(evidence.signatureRegionChanged))
+                    LabeledContent("Persistence marker preserved", value: yesNo(evidence.persistenceMarkerUnchanged))
+                    Text(evidence.note).font(.caption).foregroundStyle(.secondary)
+                }
+            } else {
+                Text("No eligible earlier profile snapshot. Save a baseline before your next ordinary renewal.").font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+    private func yesNo(_ value: Bool?) -> String { value.map { $0 ? "Yes" : "No" } ?? "Unavailable" }
     private var researchSection: some View {
         Section("Research history") {
             Button { let report = makeReport(); store(report) } label: { Label("Save diagnostic snapshot", systemImage: "tray.and.arrow.down") }.disabled(busy || !historyAvailable)
@@ -443,7 +484,11 @@ struct Dashboard: View {
         }
     }
     private func makeReport() -> DiagnosticReport {
-        DiagnosticReport(schemaVersion: 10, capturedAt: .now, osVersion: UIDevice.current.systemVersion, model: UIDevice.current.model, bundleIdentifier: bundleID, version: appVersion, profile: profile, profileStatus: status, device: device, signature: signature, signatureStatus: signatureStatus, persistenceMarker: persistenceMarker.isEmpty ? nil : persistenceMarker, persistenceMarkerCreatedAt: persistenceMarkerTime > 0 && !persistenceMarker.isEmpty ? Date(timeIntervalSince1970: persistenceMarkerTime) : nil)
+        let now = Date()
+        var report = DiagnosticReport(schemaVersion: 11, capturedAt: now, osVersion: UIDevice.current.systemVersion, model: UIDevice.current.model, bundleIdentifier: bundleID, version: appVersion, profile: profile, profileStatus: status, device: device, signature: signature, signatureStatus: signatureStatus, persistenceMarker: persistenceMarker.isEmpty ? nil : persistenceMarker, persistenceMarkerCreatedAt: persistenceMarkerTime > 0 && !persistenceMarker.isEmpty ? Date(timeIntervalSince1970: persistenceMarkerTime) : nil)
+        report.lifecycle = LifecycleInspector.inspect(profile, at: now)
+        report.renewalComparison = RenewalInspector.compare(current: report, history: reports)
+        return report
     }
     private func store(_ report: DiagnosticReport) {
         guard historyAvailable else { return }
