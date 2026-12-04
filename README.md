@@ -58,3 +58,6 @@ Adds a bounded single-signer DER CMS check for attached outer and nested provisi
 
 ## 0.0.15
 Adds privacy-preserving CMS evaluation-stage diagnostics to identify which supported parsing or verification step was reached. Does not relax parser validation, change signature checks or export raw identifiers, payloads or signatures. Updates stale verification summaries to refer to the separate limited CMS results. Schema 15 remains backward compatible. The outer provisioning CMS is still unevaluated in the 0.0.14 device report; these diagnostics do not claim to fix that encoding or establish iOS authorization.
+
+## 0.0.16
+Adds read-only historical RSA PKCS#1 v1.5 SHA-1 CMS signature checks, explicitly marked collision-weak. Records digest and signature OID value bytes even when the algorithm is unsupported. SHA-1 is not recommended for new signatures and does not change system trust or authorization policy. Includes a disposable SHA-1 CMS test and corrupt-signature rejection test. Schema 16 preserves prior report compatibility. The outer profile's actual algorithm was not identified in 0.0.15; SHA-1 support is a hypothesis to test, not a proven fix.
