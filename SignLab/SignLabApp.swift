@@ -178,6 +178,7 @@ struct Dashboard: View {
                                     LabeledContent("Trust error code", value: String(code))
                                 }
                                 if let domain = chain.errorDomain { Text(domain).font(.caption) }
+                                if let message = chain.errorMessage { Text(message).font(.footnote) }
                                 ForEach(Array(chain.members.enumerated()), id: \.offset) { entry in
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text("Chain certificate \(entry.offset + 1)").font(.subheadline.weight(.semibold))
@@ -199,6 +200,16 @@ struct Dashboard: View {
                     LabeledContent("X.509 choices", value: String(inventory.x509ChoiceCount))
                     LabeledContent("Other choices", value: String(inventory.otherChoiceCount))
                     Text(inventory.status).font(.footnote)
+                    if let members = inventory.members {
+                        ForEach(Array(members.enumerated()), id: \.offset) { entry in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Container certificate \(entry.offset + 1)").font(.subheadline.weight(.semibold))
+                                Text(entry.element.issuer ?? "Issuer unavailable").font(.caption)
+                                LabeledContent("Valid until", value: displayDate(entry.element.notAfter))
+                                Text(entry.element.sha256 ?? "Fingerprint unavailable").font(.caption.monospaced()).textSelection(.enabled)
+                            }
+                        }
+                    }
                     Text("These are unverified container entries, not the developer certificate list or proof of CMS authenticity.").font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -358,7 +369,7 @@ struct Dashboard: View {
         }
     }
     private func makeReport() -> DiagnosticReport {
-        DiagnosticReport(schemaVersion: 5, capturedAt: .now, osVersion: UIDevice.current.systemVersion, model: UIDevice.current.model, bundleIdentifier: bundleID, version: appVersion, profile: profile, profileStatus: status, device: device, signature: signature, signatureStatus: signatureStatus, persistenceMarker: persistenceMarker.isEmpty ? nil : persistenceMarker, persistenceMarkerCreatedAt: persistenceMarkerTime > 0 && !persistenceMarker.isEmpty ? Date(timeIntervalSince1970: persistenceMarkerTime) : nil)
+        DiagnosticReport(schemaVersion: 6, capturedAt: .now, osVersion: UIDevice.current.systemVersion, model: UIDevice.current.model, bundleIdentifier: bundleID, version: appVersion, profile: profile, profileStatus: status, device: device, signature: signature, signatureStatus: signatureStatus, persistenceMarker: persistenceMarker.isEmpty ? nil : persistenceMarker, persistenceMarkerCreatedAt: persistenceMarkerTime > 0 && !persistenceMarker.isEmpty ? Date(timeIntervalSince1970: persistenceMarkerTime) : nil)
     }
     private func store(_ report: DiagnosticReport) {
         guard historyAvailable else { return }
