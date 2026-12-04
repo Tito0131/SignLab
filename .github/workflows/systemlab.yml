@@ -1,0 +1,60 @@
+name: Build SystemLab IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: ['development/systemlab-0.0.1']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          set -euo pipefail
+          sw_vers
+          test "$(uname -m)" = x86_64
+          XCODE_PATH="$(python3 - <<'PYCODE'
+          import pathlib, re
+          candidates = []
+          for path in pathlib.Path('/Applications').glob('Xcode_*.app'):
+              match = re.fullmatch(r'Xcode_(\d+(?:\.\d+){0,2})\.app', path.name)
+              if match and (path / 'Contents/Developer/usr/bin/xcodebuild').is_file():
+                  version = tuple(map(int, match.group(1).split('.')))
+                  candidates.append((version + (0,) * (3-len(version)), str(path)))
+          if not candidates:
+              raise SystemExit('No versioned stable Xcode installation found')
+          print(max(candidates)[1])
+          PYCODE
+          )"
+          sudo xcode-select --switch "$XCODE_PATH/Contents/Developer"
+          echo "Selected Xcode: $XCODE_PATH"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          if ! command -v xcodegen >/dev/null; then brew install xcodegen; fi
+      - name: Test public diagnostics
+        working-directory: SystemLab
+        run: |
+          swiftc SystemLab/Diagnostics.swift Tests/main.swift -o /tmp/systemlab-tests
+          /tmp/systemlab-tests
+      - name: Build unsigned device application
+        working-directory: SystemLab
+        run: |
+          xcodegen generate
+          xcodebuild -project SystemLab.xcodeproj -scheme SystemLab -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build ARCHS=arm64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Package IPA
+        working-directory: SystemLab
+        run: |
+          mkdir -p dist/Payload
+          cp -R build/Build/Products/Release-iphoneos/SystemLab.app dist/Payload/
+          xcrun lipo dist/Payload/SystemLab.app/SystemLab -verify_arch arm64
+          cd dist
+          /usr/bin/zip -qry SystemLab-0.0.1.ipa Payload
+          /usr/bin/unzip -tq SystemLab-0.0.1.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SystemLab-0.0.1-unsigned
+          path: SystemLab/dist/SystemLab-0.0.1.ipa
+          if-no-files-found: error
