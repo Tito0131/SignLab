@@ -297,3 +297,30 @@ precondition(decodedTwelve.reminderStatus?.scheduled.count == 3)
 precondition(decodedTwelve.signingHealth?.persistenceMarkerPresent == true)
 precondition(old.signingHealth == nil && old.reminderStatus == nil)
 print("Reminder scheduling thresholds, signing health and schema 12 compatibility tests passed.")
+
+
+// Synthetic DER property-list fixture: comparison, malformed input and privacy.
+func derPairThirteen(_ key: String, _ value: [UInt8]) -> [UInt8] {
+    tlv(0x30, tlv(0x0c, Array(key.utf8)) + value)
+}
+let derPairsThirteen = derPairThirteen("get-task-allow", tlv(0x01, [255])) + derPairThirteen("application-identifier", tlv(0x0c, Array("PRIVATE.VALUE".utf8)))
+let derPayloadThirteen = Data(tlv(0x70, tlv(0x02, [1]) + tlv(0xb0, derPairsThirteen)))
+let derResultThirteen = DEREntitlementInspector.inspect(derPayloadThirteen, xml: ["get-task-allow": true, "application-identifier": "PRIVATE.VALUE"])
+precondition(derResultThirteen.keys?.count == 2)
+precondition(derResultThirteen.xmlComparison?.allSatisfy { $0.status == "Exact match" } == true)
+precondition(!String(decoding: try! JSONEncoder().encode(derResultThirteen), as: UTF8.self).contains("PRIVATE.VALUE"))
+let duplicateThirteen = Data(tlv(0xb0, derPairThirteen("x", tlv(0x01, [0])) + derPairThirteen("x", tlv(0x01, [255]))))
+for malformed in [duplicateThirteen, Data(derPayloadThirteen.dropLast()), derPayloadThirteen + Data([0]), Data(tlv(0xb0, derPairThirteen("x", tlv(0x01, [1]))))] {
+    precondition(DEREntitlementInspector.inspect(malformed, xml: nil).keys == nil)
+}
+let derBlobThirteen = words([0xfade7172, UInt32(8 + derPayloadThirteen.count)], big: true) + Array(derPayloadThirteen)
+let combinedThirteen = words([0xfade0cc0, UInt32(28 + blob.count + derBlobThirteen.count), 2, 5, 28, 7, UInt32(28 + blob.count)], big: true) + blob + derBlobThirteen
+let executableThirteen = Data(header + words([0x1d, 16, 48, UInt32(combinedThirteen.count)]) + combinedThirteen)
+let signatureThirteen = try ExecutableInspector.inspect(executableThirteen)
+precondition(signatureThirteen.derEntitlementsPresent == true)
+precondition(signatureThirteen.derEntitlementInspection?.xmlComparison?.allSatisfy { $0.status == "Exact match" } == true)
+let reportThirteen = DiagnosticReport(schemaVersion: 13, capturedAt: issueEleven, osVersion: "test", model: "iPhone", bundleIdentifier: "example.signlab", version: "0.0.13", profile: p, profileStatus: "test", device: nil, signature: signatureThirteen, signatureStatus: "test")
+let decodedThirteen = try ResearchStore.importReport(ResearchStore.encoder().encode(reportThirteen))
+precondition(decodedThirteen.signature?.derEntitlementInspection?.keys?.count == 2)
+precondition(p.derProfilePresent == false)
+print("DER read-only decoding, XML comparison, malformed input, privacy and schema 13 tests passed.")
