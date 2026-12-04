@@ -29,6 +29,7 @@ struct OfflineChainSummary: Codable {
     let errorCode: Int?
     let evaluatedCertificateCount: Int
     let members: [ChainMember]
+    var errorMessage: String? = nil
 }
 
 // All inspection is read-only. A certificate being locally trusted does not
@@ -63,12 +64,25 @@ enum CertificateInspector {
                 chain = OfflineChainSummary(trusted: accepted,
                     errorDomain: failure.map { CFErrorGetDomain($0) as String },
                     errorCode: failure.map { CFErrorGetCode($0) },
-                    evaluatedCertificateCount: evaluated.count, members: members)
+                    evaluatedCertificateCount: evaluated.count, members: members,
+                    errorMessage: failure.flatMap { err in
+                        guard CFErrorGetDomain(err) as String == "NSOSStatusErrorDomain",
+                              let code = Int32(exactly: CFErrorGetCode(err)) else { return nil }
+                        return SecCopyErrorMessageString(code, nil).map { $0 as String }
+                    })
             }
         } else { trustStatus = "Invalid certificate encoding" }
         #endif
         return CertificateSummary(notBefore: parsed?.0, notAfter: parsed?.1, issuer: parsed?.2,
             sha256: fingerprint, localTrust: trustStatus, metadataStatus: parsed == nil ? "Certificate metadata unavailable" : "Parsed X.509 metadata; not proof of signature validity", offlineChain: chain)
+    }
+    static func inventoryMember(_ data: Data) -> ChainMember {
+        let parsed = try? metadata(data)
+        var hash: String? = nil
+        #if canImport(CryptoKit)
+        hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        #endif
+        return ChainMember(issuer: parsed?.2, notBefore: parsed?.0, notAfter: parsed?.1, sha256: hash)
     }
     static func metadata(_ data: Data) throws -> (Date, Date, String?) {
         guard data.count <= 1024 * 1024 else { throw ProfileError.tooLarge }
@@ -393,7 +407,7 @@ enum ResearchStore {
     static func importReport(_ data: Data) throws -> DiagnosticReport {
         guard data.count <= maxReportBytes else { throw ProfileError.tooLarge }
         let r = try decoder().decode(DiagnosticReport.self, from: data)
-        guard [1, 2, 3, 4, 5].contains(r.schemaVersion), r.capturedAt.timeIntervalSince1970.isFinite else { throw ProfileError.invalid }
+        guard [1, 2, 3, 4, 5, 6].contains(r.schemaVersion), r.capturedAt.timeIntervalSince1970.isFinite else { throw ProfileError.invalid }
         return r
     }
     static func adding(_ r: DiagnosticReport, to existing: [DiagnosticReport]) -> [DiagnosticReport] {
