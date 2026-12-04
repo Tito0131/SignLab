@@ -102,3 +102,22 @@ let experimentRoundTrip = try ResearchStore.importReport(ResearchStore.encoder()
 precondition(experimentRoundTrip.persistenceMarker == experiment.persistenceMarker && experimentRoundTrip.persistenceMarkerCreatedAt == expiry)
 precondition(roundTrip.persistenceMarker == nil && old.persistenceMarker == nil)
 print("Schema 3 persistence and previous report compatibility tests passed.")
+
+
+#if canImport(CryptoKit)
+// Synthetic metadata fixture, not a trusted signature.
+var legacyDirectory = Data(words([0xfade0c02, 184, 0x20001, 0, 144, 0, 5, 2, 4097], big: true))
+legacyDirectory.append(contentsOf: [20, 1, 0, 12])
+legacyDirectory.append(contentsOf: words([0], big: true))
+legacyDirectory.append(contentsOf: Insecure.SHA1.hash(data: Data(blob)))
+legacyDirectory.append(Data(repeating: 0, count: 80))
+legacyDirectory.append(contentsOf: Insecure.SHA1.hash(data: sampleCode.prefix(4096)))
+legacyDirectory.append(contentsOf: Insecure.SHA1.hash(data: sampleCode.suffix(1)))
+let legacy = try CodeDirectoryInspector.inspect(legacyDirectory, executable: sampleCode, signatureStart: sampleCode.count, cmsPresent: false, containerSlot: 0x1000, entitlementBlobs: [5: Data(blob)])
+precondition(legacy.matchingCodeSlots == 2 && legacy.hashAlgorithm == "SHA-1" && legacy.containerSlot == 0x1000)
+precondition(legacy.entitlementSlotChecks?.first { $0.slot == 5 }?.status == "Matches")
+let badLegacy = try CodeDirectoryInspector.inspect(legacyDirectory, executable: corruptedCode, signatureStart: corruptedCode.count, cmsPresent: false, entitlementBlobs: [5: Data([0])])
+precondition(badLegacy.matchingCodeSlots == 1)
+precondition(badLegacy.entitlementSlotChecks?.first { $0.slot == 5 }?.status == "Mismatch")
+print("Legacy SHA-1 and entitlement blob consistency tests passed.")
+#endif
