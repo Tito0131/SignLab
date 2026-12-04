@@ -280,6 +280,31 @@ struct Dashboard: View {
                         }
                     }
                 }
+                if let inventory = s.executableCMSInventory {
+                    DisclosureGroup("Executable CMS certificate inventory") {
+                        LabeledContent("X.509 choices", value: String(inventory.x509ChoiceCount))
+                        Text(inventory.status).font(.footnote)
+                        if let members = inventory.members {
+                            ForEach(Array(members.enumerated()), id: \.offset) { entry in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Container certificate \(entry.offset + 1)").font(.subheadline.weight(.semibold))
+                                    Text(entry.element.issuer ?? "Issuer unavailable").font(.caption)
+                                    LabeledContent("Valid until", value: displayDate(entry.element.notAfter))
+                                    Text(entry.element.sha256 ?? "Fingerprint unavailable").font(.caption.monospaced()).textSelection(.enabled)
+                                }
+                            }
+                            if let p = profile, p.source == "SignLab embedded profile",
+                               let certs = p.certificates {
+                                let profileHashes = Set(certs.compactMap(\.sha256))
+                                let matches = Set(members.compactMap(\.sha256)).intersection(profileHashes)
+                                LabeledContent("Shared certificate fingerprints", value: String(matches.count))
+                            }
+                        }
+                        Text("Inventory and fingerprint matches do not identify the signer or verify CMS authenticity.").font(.caption).foregroundStyle(.secondary)
+                    }
+                } else if let message = s.executableCMSInventoryStatus {
+                    Text(message).font(.footnote)
+                }
                 Text(s.verification).font(.footnote).foregroundStyle(.secondary)
             }
         }
@@ -369,7 +394,7 @@ struct Dashboard: View {
         }
     }
     private func makeReport() -> DiagnosticReport {
-        DiagnosticReport(schemaVersion: 6, capturedAt: .now, osVersion: UIDevice.current.systemVersion, model: UIDevice.current.model, bundleIdentifier: bundleID, version: appVersion, profile: profile, profileStatus: status, device: device, signature: signature, signatureStatus: signatureStatus, persistenceMarker: persistenceMarker.isEmpty ? nil : persistenceMarker, persistenceMarkerCreatedAt: persistenceMarkerTime > 0 && !persistenceMarker.isEmpty ? Date(timeIntervalSince1970: persistenceMarkerTime) : nil)
+        DiagnosticReport(schemaVersion: 7, capturedAt: .now, osVersion: UIDevice.current.systemVersion, model: UIDevice.current.model, bundleIdentifier: bundleID, version: appVersion, profile: profile, profileStatus: status, device: device, signature: signature, signatureStatus: signatureStatus, persistenceMarker: persistenceMarker.isEmpty ? nil : persistenceMarker, persistenceMarkerCreatedAt: persistenceMarkerTime > 0 && !persistenceMarker.isEmpty ? Date(timeIntervalSince1970: persistenceMarkerTime) : nil)
     }
     private func store(_ report: DiagnosticReport) {
         guard historyAvailable else { return }
