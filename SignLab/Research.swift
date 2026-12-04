@@ -458,6 +458,8 @@ struct DiagnosticReport: Codable, Identifiable {
     var persistenceMarkerCreatedAt: Date? = nil
     var lifecycle: LifecycleReport? = nil
     var renewalComparison: RenewalEvidence? = nil
+    var signingHealth: SigningHealth? = nil
+    var reminderStatus: ReminderStatus? = nil
     var id: String { "\(capturedAt.timeIntervalSince1970)|\(bundleIdentifier)|\(version)|\(profile?.source ?? "none")" }
 }
 
@@ -553,6 +555,62 @@ enum RenewalInspector {
     }
 }
 
+struct ReminderPoint: Codable, Identifiable {
+    let hoursBefore: Int
+    let scheduledAt: Date
+    var id: String { "SignLab.expiry." + String(hoursBefore) }
+}
+
+struct ReminderStatus: Codable {
+    let enabled: Bool
+    let status: String
+    let scheduled: [ReminderPoint]
+}
+
+enum ReminderPlanner {
+    static let hours = [48, 24, 2]
+    static let identifiers = hours.map { "SignLab.expiry." + String($0) }
+    static func plan(_ profile: ProfileSummary?, at now: Date) -> [ReminderPoint] {
+        guard let p = profile, p.source == "SignLab embedded profile",
+              let expiry = p.expiration, expiry.timeIntervalSince1970.isFinite,
+              now.timeIntervalSince1970.isFinite else { return [] }
+        return hours.compactMap { hour in
+            let date = expiry.addingTimeInterval(-Double(hour * 3600))
+            return date > now ? ReminderPoint(hoursBefore: hour, scheduledAt: date) : nil
+        }
+    }
+}
+
+struct SigningHealth: Codable {
+    let profileDateStatus: String
+    let matchedCertificateTrust: String
+    let codePageConsistency: String
+    let entitlementValueConsistency: String
+    let persistenceMarkerPresent: Bool
+    let note: String
+}
+
+enum SigningHealthInspector {
+    static func inspect(_ report: DiagnosticReport) -> SigningHealth? {
+        guard report.profile?.source == "SignLab embedded profile" else { return nil }
+        let signature = report.signature
+        let dirs = [signature?.codeDirectory].compactMap { $0 } + (signature?.alternateCodeDirectories ?? [])
+        let pageStatus: String
+        if dirs.isEmpty { pageStatus = "Unavailable" }
+        else if dirs.contains(where: { dir in dir.matchingCodeSlots.map { $0 != dir.codeSlotCount } ?? false }) { pageStatus = "Mismatch" }
+        else if dirs.contains(where: { $0.matchingCodeSlots == nil || $0.codeSlotCount == 0 }) || signature?.codeDirectory == nil || signature?.alternateDirectoryFailures != 0 { pageStatus = "Incomplete" }
+        else { pageStatus = "All evaluated code pages match" }
+        let checks = signature?.matchedDeveloperCertificateChecks ?? []
+        let trust = checks.isEmpty ? "Unavailable" : checks.allSatisfy { $0.offlineChain?.trusted == true } ? "Trusted by local basic X.509 policy" : "Not established for every matched certificate"
+        let values = signature?.entitlementValueComparison ?? []
+        let entitlement = values.isEmpty ? "Unavailable" : values.allSatisfy { $0.status == "Exact match" } ? "All compared XML values match" : "Differences or unavailable values"
+        return SigningHealth(profileDateStatus: LifecycleInspector.inspect(report.profile, at: report.capturedAt)?.actual.state ?? "Unavailable",
+            matchedCertificateTrust: trust, codePageConsistency: pageStatus, entitlementValueConsistency: entitlement,
+            persistenceMarkerPresent: !(report.persistenceMarker ?? "").isEmpty,
+            note: "Independent read-only checks, not an iOS launch authorization verdict. CMS authenticity and effective runtime entitlements are not verified.")
+    }
+}
+
 struct ResearchChange: Identifiable {
     let field: String
     let before: String
@@ -606,7 +664,7 @@ enum ResearchStore {
     static func importReport(_ data: Data) throws -> DiagnosticReport {
         guard data.count <= maxReportBytes else { throw ProfileError.tooLarge }
         let r = try decoder().decode(DiagnosticReport.self, from: data)
-        guard (1...11).contains(r.schemaVersion), r.capturedAt.timeIntervalSince1970.isFinite else { throw ProfileError.invalid }
+        guard (1...12).contains(r.schemaVersion), r.capturedAt.timeIntervalSince1970.isFinite else { throw ProfileError.invalid }
         return r
     }
     static func adding(_ r: DiagnosticReport, to existing: [DiagnosticReport]) -> [DiagnosticReport] {
