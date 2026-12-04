@@ -456,7 +456,101 @@ struct DiagnosticReport: Codable, Identifiable {
     let signatureStatus: String?
     var persistenceMarker: String? = nil
     var persistenceMarkerCreatedAt: Date? = nil
+    var lifecycle: LifecycleReport? = nil
+    var renewalComparison: RenewalEvidence? = nil
     var id: String { "\(capturedAt.timeIntervalSince1970)|\(bundleIdentifier)|\(version)|\(profile?.source ?? "none")" }
+}
+
+struct LifecycleSample: Codable, Identifiable {
+    let label: String
+    let evaluatedAt: Date
+    let secondsRemaining: Double
+    let state: String
+    var id: String { label }
+}
+
+struct LifecycleReport: Codable {
+    let actual: LifecycleSample
+    let simulated: [LifecycleSample]
+    let validitySeconds: Double?
+    let note: String
+}
+
+enum LifecycleInspector {
+    static func sample(_ label: String, at date: Date, issued: Date?, expiry: Date) -> LifecycleSample {
+        let remaining = expiry.timeIntervalSince(date)
+        let state: String
+        if let issued = issued, date < issued { state = "Before issuance" }
+        else if remaining <= 0 { state = "Expired by profile date" }
+        else if remaining <= 2 * 3600 { state = "Expires within 2 hours" }
+        else if remaining <= 24 * 3600 { state = "Expires within 24 hours" }
+        else if remaining <= 48 * 3600 { state = "Expires within 48 hours" }
+        else { state = "Within profile dates" }
+        return LifecycleSample(label: label, evaluatedAt: date, secondsRemaining: remaining, state: state)
+    }
+    static func inspect(_ profile: ProfileSummary?, at now: Date) -> LifecycleReport? {
+        guard let p = profile, let expiry = p.expiration,
+              expiry.timeIntervalSince1970.isFinite, now.timeIntervalSince1970.isFinite else { return nil }
+        let duration = p.creation.map { expiry.timeIntervalSince($0) }
+        guard duration.map({ $0.isFinite && $0 >= 0 }) ?? true else { return nil }
+        let points: [(String, Double)] = [("48 hours before", -172800), ("24 hours before", -86400), ("2 hours before", -7200), ("One second before", -1), ("At expiration", 0), ("One second after", 1), ("One day after", 86400)]
+        return LifecycleReport(actual: sample("Device clock", at: now, issued: p.creation, expiry: expiry),
+            simulated: points.map { sample($0.0, at: expiry.addingTimeInterval($0.1), issued: p.creation, expiry: expiry) },
+            validitySeconds: duration, note: "Metadata date arithmetic only. Simulated dates are never passed to system trust or signing APIs; no clock, authorization or profile is changed.")
+    }
+}
+
+struct RenewalEvidence: Codable {
+    let baselineCapturedAt: Date
+    let baselineVersion: String
+    let sameVersion: Bool
+    let profileFingerprintChanged: Bool?
+    let profileUUIDChanged: Bool?
+    let expirationExtensionSeconds: Double?
+    let certificateFingerprintsUnchanged: Bool?
+    let preSignatureRegionUnchanged: Bool?
+    let signatureRegionChanged: Bool?
+    let persistenceMarkerUnchanged: Bool?
+    let note: String
+}
+
+enum RenewalInspector {
+    static func compare(current: DiagnosticReport, history: [DiagnosticReport]) -> RenewalEvidence? {
+        guard let currentProfile = current.profile, currentProfile.source == "SignLab embedded profile",
+              let hash = currentProfile.profileSHA256 else { return nil }
+        let eligible = history.filter {
+            $0.capturedAt < current.capturedAt && $0.bundleIdentifier == current.bundleIdentifier &&
+            $0.device?.hardwareModel == current.device?.hardwareModel &&
+            $0.profile?.source == currentProfile.source &&
+            $0.profile?.profileSHA256 != nil && $0.profile?.profileSHA256 != hash
+        }.sorted { $0.capturedAt > $1.capturedAt }
+        guard let old = eligible.first(where: { $0.version == current.version }) ?? eligible.first,
+              let oldProfile = old.profile else { return nil }
+        func equal<T: Equatable>(_ a: T?, _ b: T?) -> Bool? {
+            guard let a = a, let b = b else { return nil }; return a == b
+        }
+        func changed<T: Equatable>(_ a: T?, _ b: T?) -> Bool? { equal(a, b).map { !$0 } }
+        func hashes(_ p: ProfileSummary) -> [String]? {
+            guard let certs = p.certificates, !certs.isEmpty,
+                  certs.count == p.certificateCount else { return nil }
+            let values = certs.compactMap(\.sha256)
+            return values.count == certs.count ? values.sorted() : nil
+        }
+        let extensionSeconds = oldProfile.expiration.flatMap { before in currentProfile.expiration.map { $0.timeIntervalSince(before) } }
+        let regionSame: Bool? = {
+            guard old.signature?.trailingByteCount == 0, current.signature?.trailingByteCount == 0,
+                  let a = old.signature?.preSignatureByteCount, let b = current.signature?.preSignatureByteCount,
+                  let sameHash = equal(old.signature?.preSignatureSHA256, current.signature?.preSignatureSHA256) else { return nil }
+            return a == b && sameHash
+        }()
+        return RenewalEvidence(baselineCapturedAt: old.capturedAt, baselineVersion: old.version, sameVersion: old.version == current.version,
+            profileFingerprintChanged: changed(oldProfile.profileSHA256, currentProfile.profileSHA256),
+            profileUUIDChanged: changed(oldProfile.profileUUID, currentProfile.profileUUID),
+            expirationExtensionSeconds: extensionSeconds, certificateFingerprintsUnchanged: equal(hashes(oldProfile), hashes(currentProfile)),
+            preSignatureRegionUnchanged: regionSame, signatureRegionChanged: changed(old.signature?.signatureRegionSHA256, current.signature?.signatureRegionSHA256),
+            persistenceMarkerUnchanged: equal(old.persistenceMarker, current.persistenceMarker),
+            note: "Comparison of saved report metadata. Same version does not prove the original IPA was identical; imported reports are not authenticated.")
+    }
 }
 
 struct ResearchChange: Identifiable {
@@ -512,7 +606,7 @@ enum ResearchStore {
     static func importReport(_ data: Data) throws -> DiagnosticReport {
         guard data.count <= maxReportBytes else { throw ProfileError.tooLarge }
         let r = try decoder().decode(DiagnosticReport.self, from: data)
-        guard [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].contains(r.schemaVersion), r.capturedAt.timeIntervalSince1970.isFinite else { throw ProfileError.invalid }
+        guard (1...11).contains(r.schemaVersion), r.capturedAt.timeIntervalSince1970.isFinite else { throw ProfileError.invalid }
         return r
     }
     static func adding(_ r: DiagnosticReport, to existing: [DiagnosticReport]) -> [DiagnosticReport] {
