@@ -160,6 +160,7 @@ struct SignatureSummary: Codable {
     var preSignatureByteCount: Int? = nil
     var signatureRegionSHA256: String? = nil
     var trailingByteCount: Int? = nil
+    var derEntitlementInspection: DEREntitlementInspection? = nil
 }
 
 struct EntitlementValueComparison: Codable {
@@ -308,6 +309,87 @@ enum CodeDirectoryInspector {
     }
 }
 
+struct DEREntitlementInspection: Codable {
+    let status: String
+    let keys: [String]?
+    let xmlComparison: [EntitlementValueComparison]?
+}
+
+enum DEREntitlementInspector {
+    // Bounded, read-only subset of DER property-list encoding. Never exports values.
+    static func decode(_ data: Data) throws -> [String: Any] {
+        guard data.count <= 1024 * 1024 else { throw ProfileError.tooLarge }
+        var reader = DERReader(bytes: Array(data))
+        var budget = 8192
+        let value: Any
+        if reader.bytes.first == 0x70 {
+            var body = DERReader(bytes: try reader.node(0x70))
+            guard try body.node(0x02) == [1] else { throw ProfileError.invalid }
+            value = try decodeValue(&body, depth: 0, budget: &budget)
+            guard body.offset == body.bytes.count else { throw ProfileError.invalid }
+        } else {
+            value = try decodeValue(&reader, depth: 0, budget: &budget)
+        }
+        guard reader.offset == reader.bytes.count, let dictionary = value as? [String: Any] else { throw ProfileError.invalid }
+        return dictionary
+    }
+    private static func decodeValue(_ reader: inout DERReader, depth: Int, budget: inout Int) throws -> Any {
+        guard depth < 32, budget > 0, reader.offset < reader.bytes.count else { throw ProfileError.invalid }
+        budget -= 1
+        let tag = reader.bytes[reader.offset]
+        let bytes = try reader.node(tag)
+        switch tag {
+        case 0x01:
+            guard bytes == [0] || bytes == [255] else { throw ProfileError.invalid }
+            return bytes[0] != 0
+        case 0x02:
+            guard (1...8).contains(bytes.count) else { throw ProfileError.invalid }
+            if bytes.count > 1 {
+                guard !(bytes[0] == 0 && bytes[1] & 0x80 == 0),
+                      !(bytes[0] == 255 && bytes[1] & 0x80 != 0) else { throw ProfileError.invalid }
+            }
+            var value: UInt64 = bytes[0] & 0x80 == 0 ? 0 : UInt64.max
+            for byte in bytes { value = (value << 8) | UInt64(byte) }
+            return Int64(bitPattern: value)
+        case 0x0c:
+            guard let value = String(bytes: bytes, encoding: .utf8) else { throw ProfileError.invalid }
+            return value
+        case 0x04: return Data(bytes)
+        case 0x30:
+            var child = DERReader(bytes: bytes)
+            var array: [Any] = []
+            while child.offset < child.bytes.count {
+                array.append(try decodeValue(&child, depth: depth + 1, budget: &budget))
+            }
+            return array
+        case 0xb0:
+            var child = DERReader(bytes: bytes)
+            var dict: [String: Any] = [:]
+            while child.offset < child.bytes.count {
+                var pair = DERReader(bytes: try child.node(0x30))
+                let keyBytes = try pair.node(0x0c)
+                guard !keyBytes.isEmpty, keyBytes.count <= 1024,
+                      let key = String(bytes: keyBytes, encoding: .utf8), dict[key] == nil else { throw ProfileError.invalid }
+                dict[key] = try decodeValue(&pair, depth: depth + 1, budget: &budget)
+                guard pair.offset == pair.bytes.count else { throw ProfileError.invalid }
+            }
+            return dict
+        default: throw ProfileError.invalid
+        }
+    }
+    static func inspect(_ data: Data, xml: [String: Any]?) -> DEREntitlementInspection {
+        do {
+            let decoded = try decode(data)
+            let comparison = xml.map { EntitlementValueInspector.compare(profile: $0, executable: decoded).map { result in
+                EntitlementValueComparison(key: result.key, status: result.status == "Profile only" ? "XML only" : result.status == "Executable only" ? "DER only" : result.status)
+            } }
+            return DEREntitlementInspection(status: "Supported DER dictionary decoded; not authenticated", keys: decoded.keys.sorted(), xmlComparison: comparison)
+        } catch {
+            return DEREntitlementInspection(status: "Unsupported or malformed DER dictionary; not evaluated", keys: nil, xmlComparison: nil)
+        }
+    }
+}
+
 enum ExecutableInspector {
     // Only the installed application's own, thin 64-bit Mach-O is inspected.
     // No executable is run, changed, or loaded from an imported file.
@@ -350,6 +432,8 @@ enum ExecutableInspector {
         var cmsInventoryStatus: String? = nil
         var matchedDeveloperChecks: [CertificateSummary]? = nil
         var valueComparison: [EntitlementValueComparison]? = nil
+        var xmlValues: [String: Any]? = nil
+        var derInspection: DEREntitlementInspection? = nil
         var directorySummary: CodeDirectorySummary? = nil
         if let r = range {
             let start = r.lowerBound
@@ -403,6 +487,7 @@ enum ExecutableInspector {
                     let plist = Data(data[(data.startIndex+blob+8)..<(data.startIndex+blob+len)])
                     guard let values = try PropertyListSerialization.propertyList(from: plist, options: [], format: nil) as? [String: Any] else { throw ProfileError.invalid }
                     keys = values.keys.sorted()
+                    xmlValues = values
                     if let profileEntitlements = profileEntitlements {
                         valueComparison = EntitlementValueInspector.compare(profile: profileEntitlements, executable: values)
                     }
@@ -411,6 +496,9 @@ enum ExecutableInspector {
                     guard magic == 0xfade7172, len <= 1024*1024 else { throw ProfileError.invalid }; der = true
                     entitlementBlobs[7] = Data(data[(data.startIndex+blob)..<(data.startIndex+blob+len)])
                 }
+            }
+            if let blob = entitlementBlobs[7] {
+                derInspection = DEREntitlementInspector.inspect(Data(blob.dropFirst(8)), xml: xmlValues)
             }
             if let directory = primaryDirectory {
                 // Keep the existing XML metadata available even if the optional
@@ -431,7 +519,7 @@ enum ExecutableInspector {
             signatureRegionHash = SHA256.hash(data: data[(data.startIndex+r.lowerBound)..<(data.startIndex+r.upperBound)]).map { String(format: "%02x", $0) }.joined()
         }
         #endif
-        return SignatureSummary(format: "Mach-O 64-bit", architecture: arch, signaturePresent: range != nil, signatureBytes: range?.count, xmlEntitlementKeys: keys, derEntitlementsPresent: der, executableSHA256: hash, verification: "Static metadata and limited CodeDirectory and entitlement blob consistency only; CMS authenticity, full signature integrity and effective runtime entitlements not verified.", codeDirectory: directorySummary, alternateCodeDirectories: range == nil ? nil : alternateSummaries, alternateDirectoryFailures: range == nil ? nil : alternateFailures, executableCMSInventory: executableCMSInventory, executableCMSInventoryStatus: cmsInventoryStatus, matchedDeveloperCertificateChecks: matchedDeveloperChecks, entitlementValueComparison: valueComparison, preSignatureSHA256: preSignatureHash, preSignatureByteCount: range?.lowerBound, signatureRegionSHA256: signatureRegionHash, trailingByteCount: range.map { data.count - $0.upperBound })
+        return SignatureSummary(format: "Mach-O 64-bit", architecture: arch, signaturePresent: range != nil, signatureBytes: range?.count, xmlEntitlementKeys: keys, derEntitlementsPresent: der, executableSHA256: hash, verification: "Static metadata and limited CodeDirectory and entitlement blob consistency only; CMS authenticity, full signature integrity and effective runtime entitlements not verified.", codeDirectory: directorySummary, alternateCodeDirectories: range == nil ? nil : alternateSummaries, alternateDirectoryFailures: range == nil ? nil : alternateFailures, executableCMSInventory: executableCMSInventory, executableCMSInventoryStatus: cmsInventoryStatus, matchedDeveloperCertificateChecks: matchedDeveloperChecks, entitlementValueComparison: valueComparison, preSignatureSHA256: preSignatureHash, preSignatureByteCount: range?.lowerBound, signatureRegionSHA256: signatureRegionHash, trailingByteCount: range.map { data.count - $0.upperBound }, derEntitlementInspection: derInspection)
     }
 }
 
@@ -664,7 +752,7 @@ enum ResearchStore {
     static func importReport(_ data: Data) throws -> DiagnosticReport {
         guard data.count <= maxReportBytes else { throw ProfileError.tooLarge }
         let r = try decoder().decode(DiagnosticReport.self, from: data)
-        guard (1...12).contains(r.schemaVersion), r.capturedAt.timeIntervalSince1970.isFinite else { throw ProfileError.invalid }
+        guard (1...13).contains(r.schemaVersion), r.capturedAt.timeIntervalSince1970.isFinite else { throw ProfileError.invalid }
         return r
     }
     static func adding(_ r: DiagnosticReport, to existing: [DiagnosticReport]) -> [DiagnosticReport] {
