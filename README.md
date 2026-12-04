@@ -1,1 +1,21 @@
-# SignLab
+# SignLab 0.0.2
+
+Native iOS signing research application. Developed by Illusionz131.
+
+## Read-only research modules
+- Device: hardware model, OS build description, architecture and memory.
+- Provisioning: existing profile extraction and import, inferred classification, UUID, duration and entitlement keys.
+- Certificate: X.509 validity dates, issuer CN, SHA-256 fingerprint and local basic X.509 trust evaluation with network fetching disabled. Individual certificate trust is not CMS authentication or application trust.
+- Signature: bounded inspection of the installed SignLab executable (thin 64-bit Mach-O), presence of code-signature container, XML entitlement keys when available, DER entitlement presence and full executable SHA-256. Static metadata is not cryptographic signature verification or effective runtime entitlements.
+- Research history: local atomic JSON store, up to 30 snapshots, manual capture, schema-1/2 import, compare baseline against current inspection, export, clear history.
+
+No account credentials, signing, pairing, renewal, modification of binaries, device UDIDs, raw certificate blobs or raw entitlement values are required. Diagnostic exports may contain profile names, bundle identifiers, profile UUIDs and certificate fingerprints; review before sharing. Imported profiles are labelled separately from SignLab's executable metadata. No IPA import yet. No claim of persistent signing or system-level access.
+
+## Build
+Copy the repository files into the existing GitHub repository, preserving paths. The workflow uses macos-15-intel and selects the latest installed stable Xcode. Tests run before XcodeGen and unsigned ARM64 compilation. The artifact contains SignLab-0.0.2.ipa. Sign with your normal signing app, keeping the existing app's effective bundle identity to preserve its sandbox if possible.
+
+## First experiment
+Before renewing, keep the 0.0.1 JSON report outside the app. In 0.0.2 inspect SignLab, import the old JSON, select it as baseline, save a new snapshot and export the current diagnostic JSON. Reinstallation or signing identity changes may reset the sandbox, so save exported reports externally.
+
+## Validation
+Portable parser and comparison tests and Swift parsing run locally. Apple framework trust/hash behavior, SwiftUI type checking, IPA packaging and physical-device operation require GitHub Actions/iOS validation.
