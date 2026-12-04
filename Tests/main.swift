@@ -106,7 +106,7 @@ print("Schema 3 persistence and previous report compatibility tests passed.")
 
 #if canImport(CryptoKit)
 // Synthetic metadata fixture, not a trusted signature.
-var legacyDirectory = Data(words([0xfade0c02, 184, 0x20001, 0, 144, 0, 5, 2, 4097], big: true))
+var legacyDirectory = Data(words([0xfade0c02, 188, 0x20001, 0, 148, 0, 5, 2, 4097], big: true))
 legacyDirectory.append(contentsOf: [20, 1, 0, 12])
 legacyDirectory.append(contentsOf: words([0], big: true))
 legacyDirectory.append(contentsOf: Insecure.SHA1.hash(data: Data(blob)))
