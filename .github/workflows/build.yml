@@ -2,7 +2,7 @@ name: Build SignLab IPA
 on:
   workflow_dispatch:
   push:
-    branches: [main, 'development/0.0.13']
+    branches: [main, 'development/0.0.14']
 permissions:
   contents: read
 jobs:
@@ -37,7 +37,13 @@ jobs:
       - name: Test profile parser
         run: |
           swiftc SignLab/Profile.swift SignLab/Research.swift Tests/main.swift -o /tmp/signlab-tests
-          /tmp/signlab-tests
+          fixture="$(mktemp -d)"
+          trap 'rm -rf "$fixture"' EXIT
+          printf 'SignLab synthetic CMS verification fixture' > "$fixture/payload"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=SignLab Temporary Test' -keyout "$fixture/key.pem" -out "$fixture/cert.pem" >/dev/null 2>&1
+          openssl smime -sign -binary -nodetach -nosmimecap -md sha256 -in "$fixture/payload" -signer "$fixture/cert.pem" -inkey "$fixture/key.pem" -outform DER -out "$fixture/attached.der"
+          openssl smime -sign -binary -nosmimecap -md sha256 -in "$fixture/payload" -signer "$fixture/cert.pem" -inkey "$fixture/key.pem" -outform DER -out "$fixture/detached.der"
+          SIGNLAB_CMS_FIXTURE="$fixture" /tmp/signlab-tests
       - name: Build unsigned device application
         run: |
           xcodegen generate
@@ -48,10 +54,10 @@ jobs:
           cp -R build/Build/Products/Release-iphoneos/SignLab.app dist/Payload/
           xcrun lipo dist/Payload/SignLab.app/SignLab -verify_arch arm64
           cd dist
-          /usr/bin/zip -qry SignLab-0.0.13.ipa Payload
-          /usr/bin/unzip -tq SignLab-0.0.13.ipa
+          /usr/bin/zip -qry SignLab-0.0.14.ipa Payload
+          /usr/bin/unzip -tq SignLab-0.0.14.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: SignLab-0.0.13-unsigned
-          path: dist/SignLab-0.0.13.ipa
+          name: SignLab-0.0.14-unsigned
+          path: dist/SignLab-0.0.14.ipa
           if-no-files-found: error
