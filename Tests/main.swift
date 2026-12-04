@@ -129,3 +129,18 @@ precondition(badLegacy.matchingCodeSlots == 1)
 precondition(badLegacy.entitlementSlotChecks?.first { $0.slot == 5 }?.status == "Mismatch")
 print("Legacy SHA-1 and entitlement blob consistency tests passed.")
 #endif
+
+
+// Inventory test uses synthetic certificate choices, not real certificates.
+let bag = DERReader(bytes: tlv(0xa0, tlv(0x30, [0]) + tlv(0xa2, [])))
+let inventory = ProfileInspector.certificateInventory(bag)
+precondition(inventory.x509ChoiceCount == 1 && inventory.otherChoiceCount == 1)
+precondition(ProfileInspector.certificateInventory(DERReader(bytes: [])).x509ChoiceCount == 0)
+precondition(ProfileInspector.certificateInventory(DERReader(bytes: [0xa0, 0x03, 0x30])).status == "Partial or malformed certificate inventory")
+precondition(old.profile?.cmsCertificateInventory == nil)
+var diagnosticFive = DiagnosticReport(schemaVersion: 5, capturedAt: experiment.capturedAt, osVersion: experiment.osVersion, model: experiment.model, bundleIdentifier: experiment.bundleIdentifier, version: "0.0.5", profile: p, profileStatus: "test", device: nil, signature: nil, signatureStatus: nil)
+diagnosticFive.persistenceMarker = experiment.persistenceMarker
+let decodedFive = try ResearchStore.importReport(ResearchStore.encoder().encode(diagnosticFive))
+precondition(decodedFive.schemaVersion == 5 && decodedFive.persistenceMarker == experiment.persistenceMarker)
+precondition(decodedFive.profile?.cmsCertificateInventory?.status == "CertificateSet not present")
+print("CMS certificate inventory and schema 5 compatibility tests passed.")
