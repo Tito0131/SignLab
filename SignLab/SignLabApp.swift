@@ -62,7 +62,7 @@ struct Dashboard: View {
                 reminderSection
                 researchSection
                 Section("Research limitations") {
-                    Text("Read-only, offline diagnostics. No signing, renewal, device pairing or system modifications. Profile CMS authenticity and effective runtime entitlements are not verified. Exports include bundle IDs, profile UUIDs and fingerprints; review before sharing.").font(.footnote).foregroundStyle(.secondary)
+                    Text("Read-only, offline diagnostics. No signing, renewal, device pairing or system modifications. CMS checks are limited; Apple-specific authorization and effective runtime entitlements are not verified. Exports include bundle IDs, profile UUIDs and fingerprints; review before sharing.").font(.footnote).foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("SignLab")
@@ -525,6 +525,7 @@ struct Dashboard: View {
     private func cmsView(_ title: String, _ check: CMSCheck) -> some View {
         DisclosureGroup(title) {
             Text(check.status).font(.footnote)
+            if let stage = check.evaluationStage { LabeledContent("Evaluation stage", value: stage) }
             LabeledContent("Digest algorithm", value: check.digestAlgorithm ?? "Unavailable")
             LabeledContent("Content digest matches", value: yesNo(check.contentDigestMatches))
             LabeledContent("Signer signature matches", value: yesNo(check.signatureMatches))
@@ -581,7 +582,7 @@ struct Dashboard: View {
                 if let url = profileURL {
                     do {
                         p = try ProfileInspector.inspect(ResearchStore.boundedRead(url, limit: 8*1024*1024), source: "SignLab embedded profile") { profileEntitlements = $0 }
-                        ps = "Profile metadata extracted; CMS authenticity not verified."
+                        ps = "Profile metadata extracted; see separate limited CMS checks."
                     }
                     catch { ps = error.localizedDescription }
                 }
@@ -604,7 +605,7 @@ struct Dashboard: View {
         Task {
             let result = await Task.detached(priority: .userInitiated) { () -> (ProfileSummary?, String) in
                 let scoped = url.startAccessingSecurityScopedResource(); defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                do { return (try ProfileInspector.inspect(ResearchStore.boundedRead(url, limit: 8*1024*1024), source: "Imported profile"), "Imported profile metadata extracted; CMS authenticity not verified.") }
+                do { return (try ProfileInspector.inspect(ResearchStore.boundedRead(url, limit: 8*1024*1024), source: "Imported profile"), "Imported profile metadata extracted; see separate limited CMS checks.") }
                 catch { return (nil, error.localizedDescription) }
             }.value
             profile = result.0; status = result.1; busy = false
@@ -612,7 +613,7 @@ struct Dashboard: View {
     }
     private func makeReport() -> DiagnosticReport {
         let now = Date()
-        var report = DiagnosticReport(schemaVersion: 14, capturedAt: now, osVersion: UIDevice.current.systemVersion, model: UIDevice.current.model, bundleIdentifier: bundleID, version: appVersion, profile: profile, profileStatus: status, device: device, signature: signature, signatureStatus: signatureStatus, persistenceMarker: persistenceMarker.isEmpty ? nil : persistenceMarker, persistenceMarkerCreatedAt: persistenceMarkerTime > 0 && !persistenceMarker.isEmpty ? Date(timeIntervalSince1970: persistenceMarkerTime) : nil)
+        var report = DiagnosticReport(schemaVersion: 15, capturedAt: now, osVersion: UIDevice.current.systemVersion, model: UIDevice.current.model, bundleIdentifier: bundleID, version: appVersion, profile: profile, profileStatus: status, device: device, signature: signature, signatureStatus: signatureStatus, persistenceMarker: persistenceMarker.isEmpty ? nil : persistenceMarker, persistenceMarkerCreatedAt: persistenceMarkerTime > 0 && !persistenceMarker.isEmpty ? Date(timeIntervalSince1970: persistenceMarkerTime) : nil)
         report.lifecycle = LifecycleInspector.inspect(profile, at: now)
         report.renewalComparison = RenewalInspector.compare(current: report, history: reports)
         report.signingHealth = SigningHealthInspector.inspect(report)
