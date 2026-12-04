@@ -170,11 +170,38 @@ struct Dashboard: View {
                         }
                         Text(c.sha256 ?? "Fingerprint unavailable").font(.caption.monospaced()).textSelection(.enabled)
                         Text(c.localTrust).font(.footnote)
+                        if let chain = c.offlineChain {
+                            DisclosureGroup("Offline X.509 chain") {
+                                LabeledContent("Basic policy trusted", value: chain.trusted ? "Yes" : "No")
+                                LabeledContent("Evaluated certificates", value: String(chain.evaluatedCertificateCount))
+                                if let code = chain.errorCode {
+                                    LabeledContent("Trust error code", value: String(code))
+                                }
+                                if let domain = chain.errorDomain { Text(domain).font(.caption) }
+                                ForEach(Array(chain.members.enumerated()), id: \.offset) { entry in
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text("Chain certificate \(entry.offset + 1)").font(.subheadline.weight(.semibold))
+                                        Text(entry.element.issuer ?? "Issuer unavailable").font(.caption)
+                                        LabeledContent("Valid until", value: displayDate(entry.element.notAfter))
+                                        Text(entry.element.sha256 ?? "Fingerprint unavailable").font(.caption.monospaced()).textSelection(.enabled)
+                                    }
+                                }
+                                Text("System basic X.509 policy only; network fetching disabled. This is not iOS application authorization.").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
                         Text(c.metadataStatus).font(.footnote).foregroundStyle(.secondary)
                     }
                 }
                 if let count = profile?.certificateCount, count > certs.count { Text("Only the first \(certs.count) certificates were inspected.").font(.footnote) }
             } else { Text("No certificate metadata available.").foregroundStyle(.secondary) }
+            if let inventory = profile?.cmsCertificateInventory {
+                DisclosureGroup("Provisioning CMS certificate inventory") {
+                    LabeledContent("X.509 choices", value: String(inventory.x509ChoiceCount))
+                    LabeledContent("Other choices", value: String(inventory.otherChoiceCount))
+                    Text(inventory.status).font(.footnote)
+                    Text("These are unverified container entries, not the developer certificate list or proof of CMS authenticity.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
         }
     }
     private var signatureSection: some View {
@@ -331,7 +358,7 @@ struct Dashboard: View {
         }
     }
     private func makeReport() -> DiagnosticReport {
-        DiagnosticReport(schemaVersion: 4, capturedAt: .now, osVersion: UIDevice.current.systemVersion, model: UIDevice.current.model, bundleIdentifier: bundleID, version: appVersion, profile: profile, profileStatus: status, device: device, signature: signature, signatureStatus: signatureStatus, persistenceMarker: persistenceMarker.isEmpty ? nil : persistenceMarker, persistenceMarkerCreatedAt: persistenceMarkerTime > 0 && !persistenceMarker.isEmpty ? Date(timeIntervalSince1970: persistenceMarkerTime) : nil)
+        DiagnosticReport(schemaVersion: 5, capturedAt: .now, osVersion: UIDevice.current.systemVersion, model: UIDevice.current.model, bundleIdentifier: bundleID, version: appVersion, profile: profile, profileStatus: status, device: device, signature: signature, signatureStatus: signatureStatus, persistenceMarker: persistenceMarker.isEmpty ? nil : persistenceMarker, persistenceMarkerCreatedAt: persistenceMarkerTime > 0 && !persistenceMarker.isEmpty ? Date(timeIntervalSince1970: persistenceMarkerTime) : nil)
     }
     private func store(_ report: DiagnosticReport) {
         guard historyAvailable else { return }
