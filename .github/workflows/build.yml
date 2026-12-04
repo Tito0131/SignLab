@@ -2,7 +2,7 @@ name: Build SignLab IPA
 on:
   workflow_dispatch:
   push:
-    branches: [main, 'development/0.0.14']
+    branches: [main, 'development/0.0.15']
 permissions:
   contents: read
 jobs:
@@ -54,10 +54,10 @@ jobs:
           cp -R build/Build/Products/Release-iphoneos/SignLab.app dist/Payload/
           xcrun lipo dist/Payload/SignLab.app/SignLab -verify_arch arm64
           cd dist
-          /usr/bin/zip -qry SignLab-0.0.14.ipa Payload
-          /usr/bin/unzip -tq SignLab-0.0.14.ipa
+          /usr/bin/zip -qry SignLab-0.0.15.ipa Payload
+          /usr/bin/unzip -tq SignLab-0.0.15.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: SignLab-0.0.14-unsigned
-          path: dist/SignLab-0.0.14.ipa
+          name: SignLab-0.0.15-unsigned
+          path: dist/SignLab-0.0.15.ipa
           if-no-files-found: error
