@@ -231,3 +231,49 @@ precondition(decodedTen.signature?.preSignatureSHA256 == regionTen.preSignatureS
 precondition(ResearchComparison.compare(decodedTen, decodedTen).first { $0.field == "Pre-signature bytes SHA-256" }?.changed == false)
 print("Renewal region fingerprints and schema 10 compatibility tests passed.")
 #endif
+
+
+// Lifecycle scenarios are independent date arithmetic; no system clock or trust changes.
+let lifecycleEleven = LifecycleInspector.inspect(p, at: expiry.addingTimeInterval(-3600))!
+precondition(lifecycleEleven.actual.state == "Expires within 2 hours")
+precondition(lifecycleEleven.simulated.count == 7)
+precondition(lifecycleEleven.simulated.first { $0.label == "One second before" }?.secondsRemaining == 1)
+precondition(lifecycleEleven.simulated.first { $0.label == "At expiration" }?.state == "Expired by profile date")
+precondition(lifecycleEleven.simulated.first { $0.label == "One second after" }?.secondsRemaining == -1)
+precondition(LifecycleInspector.inspect(nil, at: expiry) == nil)
+precondition(LifecycleInspector.sample("Before issuance", at: expiry.addingTimeInterval(-2), issued: expiry.addingTimeInterval(-1), expiry: expiry).state == "Before issuance")
+
+func fixtureProfileEleven(issued: Date, end: Date, uuid: String) throws -> ProfileSummary {
+    let data = try PropertyListSerialization.data(fromPropertyList: [
+        "Name": "Lifecycle fixture", "CreationDate": issued, "ExpirationDate": end, "UUID": uuid,
+        "Entitlements": ["application-identifier": "TEAM.example.signlab", "get-task-allow": true],
+        "DeveloperCertificates": [fakeCert]
+    ], format: .xml, options: 0)
+    let enc = tlv(0x30, tlv(0x06, oid + [1]) + tlv(0xa0, tlv(0x04, Array(data))))
+    let body = tlv(0x02, [1]) + tlv(0x31, []) + enc + tlv(0x31, [])
+    return try ProfileInspector.inspect(Data(tlv(0x30, tlv(0x06, oid + [2]) + tlv(0xa0, tlv(0x30, body)))), source: "SignLab embedded profile")
+}
+let issueEleven = expiry.addingTimeInterval(-604800)
+let profileBeforeEleven = try fixtureProfileEleven(issued: issueEleven, end: expiry, uuid: "synthetic-A")
+let profileAfterEleven = try fixtureProfileEleven(issued: issueEleven.addingTimeInterval(120), end: expiry.addingTimeInterval(120), uuid: "synthetic-B")
+var beforeEleven = DiagnosticReport(schemaVersion: 11, capturedAt: issueEleven.addingTimeInterval(10), osVersion: "test", model: "iPhone", bundleIdentifier: "example.signlab", version: "0.0.11", profile: profileBeforeEleven, profileStatus: "test", device: nil, signature: signature, signatureStatus: "test")
+beforeEleven.persistenceMarker = "fixture-marker"
+var afterEleven = DiagnosticReport(schemaVersion: 11, capturedAt: issueEleven.addingTimeInterval(130), osVersion: "test", model: "iPhone", bundleIdentifier: "example.signlab", version: "0.0.11", profile: profileAfterEleven, profileStatus: "test", device: nil, signature: signature, signatureStatus: "test")
+afterEleven.persistenceMarker = beforeEleven.persistenceMarker
+afterEleven.lifecycle = LifecycleInspector.inspect(profileAfterEleven, at: afterEleven.capturedAt)
+precondition(afterEleven.lifecycle?.validitySeconds == 604800)
+#if canImport(CryptoKit)
+afterEleven.renewalComparison = RenewalInspector.compare(current: afterEleven, history: [afterEleven, beforeEleven])
+precondition(afterEleven.renewalComparison?.sameVersion == true)
+precondition(afterEleven.renewalComparison?.profileFingerprintChanged == true)
+precondition(afterEleven.renewalComparison?.profileUUIDChanged == true)
+precondition(afterEleven.renewalComparison?.expirationExtensionSeconds == 120)
+precondition(afterEleven.renewalComparison?.certificateFingerprintsUnchanged == true)
+precondition(afterEleven.renewalComparison?.persistenceMarkerUnchanged == true)
+precondition(RenewalInspector.compare(current: afterEleven, history: [afterEleven]) == nil)
+#endif
+let decodedEleven = try ResearchStore.importReport(ResearchStore.encoder().encode(afterEleven))
+precondition(decodedEleven.lifecycle?.simulated.count == 7)
+precondition(decodedEleven.renewalComparison?.expirationExtensionSeconds == afterEleven.renewalComparison?.expirationExtensionSeconds)
+precondition(old.lifecycle == nil && old.renewalComparison == nil)
+print("Lifecycle boundaries, renewal evidence and schema 11 compatibility tests passed.")
