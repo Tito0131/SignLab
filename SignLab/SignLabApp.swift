@@ -163,6 +163,8 @@ struct Dashboard: View {
                     LabeledContent("Nested DER profile", value: present ? "Present; not authenticated" : "Not detected")
                     if let count = p.derProfileByteCount { LabeledContent("DER profile bytes", value: String(count)) }
                 }
+                if let check = p.cmsCheck { cmsView("Outer profile CMS", check) }
+                if let check = p.nestedCMSCheck { cmsView("Nested profile CMS", check) }
                 Text(p.verification).font(.footnote).foregroundStyle(.secondary)
             }
         }
@@ -371,6 +373,7 @@ struct Dashboard: View {
                         Text("Exact property-list equality only; differences can be legitimate. Raw values are not exported. This compares the installed app's embedded profile with its XML signature, not effective runtime permissions.").font(.caption).foregroundStyle(.secondary)
                     }
                 }
+                if let check = s.cmsCheck { cmsView("Primary CodeDirectory CMS", check) }
                 Text(s.verification).font(.footnote).foregroundStyle(.secondary)
             }
         }
@@ -519,6 +522,19 @@ struct Dashboard: View {
             }
         }
     }
+    private func cmsView(_ title: String, _ check: CMSCheck) -> some View {
+        DisclosureGroup(title) {
+            Text(check.status).font(.footnote)
+            LabeledContent("Digest algorithm", value: check.digestAlgorithm ?? "Unavailable")
+            LabeledContent("Content digest matches", value: yesNo(check.contentDigestMatches))
+            LabeledContent("Signer signature matches", value: yesNo(check.signatureMatches))
+            LabeledContent("Basic certificate trust", value: yesNo(check.basicCertificateTrust))
+            if let match = check.signerMatchesProfileCertificate {
+                LabeledContent("Signer listed in profile", value: yesNo(match))
+            }
+            Text(check.limitation).font(.caption).foregroundStyle(.secondary)
+        }
+    }
     private func yesNo(_ value: Bool?) -> String { value.map { $0 ? "Yes" : "No" } ?? "Unavailable" }
     private var researchSection: some View {
         Section("Research history") {
@@ -596,7 +612,7 @@ struct Dashboard: View {
     }
     private func makeReport() -> DiagnosticReport {
         let now = Date()
-        var report = DiagnosticReport(schemaVersion: 13, capturedAt: now, osVersion: UIDevice.current.systemVersion, model: UIDevice.current.model, bundleIdentifier: bundleID, version: appVersion, profile: profile, profileStatus: status, device: device, signature: signature, signatureStatus: signatureStatus, persistenceMarker: persistenceMarker.isEmpty ? nil : persistenceMarker, persistenceMarkerCreatedAt: persistenceMarkerTime > 0 && !persistenceMarker.isEmpty ? Date(timeIntervalSince1970: persistenceMarkerTime) : nil)
+        var report = DiagnosticReport(schemaVersion: 14, capturedAt: now, osVersion: UIDevice.current.systemVersion, model: UIDevice.current.model, bundleIdentifier: bundleID, version: appVersion, profile: profile, profileStatus: status, device: device, signature: signature, signatureStatus: signatureStatus, persistenceMarker: persistenceMarker.isEmpty ? nil : persistenceMarker, persistenceMarkerCreatedAt: persistenceMarkerTime > 0 && !persistenceMarker.isEmpty ? Date(timeIntervalSince1970: persistenceMarkerTime) : nil)
         report.lifecycle = LifecycleInspector.inspect(profile, at: now)
         report.renewalComparison = RenewalInspector.compare(current: report, history: reports)
         report.signingHealth = SigningHealthInspector.inspect(report)
