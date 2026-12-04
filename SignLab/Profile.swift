@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Security)
+import Security
+#endif
 #if canImport(CryptoKit)
 import CryptoKit
 #endif
@@ -22,6 +25,8 @@ struct ProfileSummary: Codable {
     var cmsCertificateInventory: CMSCertificateInventory? = nil
     var derProfilePresent: Bool? = nil
     var derProfileByteCount: Int? = nil
+    var cmsCheck: CMSCheck? = nil
+    var nestedCMSCheck: CMSCheck? = nil
 }
 
 struct CMSCertificateInventory: Codable {
@@ -59,6 +64,164 @@ struct DERReader {
         let value = Array(bytes[offset..<(offset + length)])
         offset += length
         return value
+    }
+}
+
+struct CMSCheck: Codable {
+    var status: String = "Unsupported or malformed CMS; not evaluated"
+    var digestAlgorithm: String? = nil
+    var contentDigestMatches: Bool? = nil
+    var signerFingerprint: String? = nil
+    var signatureMatches: Bool? = nil
+    var basicCertificateTrust: Bool? = nil
+    var signerMatchesProfileCertificate: Bool? = nil
+    let limitation: String = "Limited single-signer CMS check; not Apple-specific signing policy, revocation, alternate CodeDirectory authentication or iOS launch authorization."
+}
+
+// RFC 5652 single-signer, DER, id-data, signed-attributes subset.
+// Verify only existing bytes using public Security APIs. Unsupported cases
+// fail closed as not evaluated; no custom trust anchors or clock changes.
+enum CMSInspector {
+    private static let cmsOID: [UInt8] = [0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x07]
+    private static let attrOID: [UInt8] = [0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x09]
+    private static let sha2OID: [UInt8] = [0x60,0x86,0x48,0x01,0x65,0x03,0x04,0x02]
+    private static let rsaOID: [UInt8] = [0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x01]
+    private static let ecdsaOID: [UInt8] = [0x2a,0x86,0x48,0xce,0x3d,0x04,0x03]
+    private static func done(_ r: DERReader) -> Bool { r.offset == r.bytes.count }
+    private static func peek(_ r: DERReader) -> UInt8? { done(r) ? nil : r.bytes[r.offset] }
+    private static func algorithm(_ r: inout DERReader) throws -> [UInt8] {
+        var a = DERReader(bytes: try r.node(0x30))
+        let oid = try a.node(0x06)
+        if !done(a) { guard try a.node(0x05).isEmpty else { throw ProfileError.invalid } }
+        guard done(a) else { throw ProfileError.invalid }
+        return oid
+    }
+    private static func identity(_ certificate: Data) throws -> (issuer: [UInt8], serial: [UInt8]) {
+        var input = DERReader(bytes: Array(certificate))
+        var cert = DERReader(bytes: try input.node(0x30))
+        var tbs = DERReader(bytes: try cert.node(0x30))
+        if peek(tbs) == 0xa0 { _ = try tbs.node(0xa0) }
+        let serial = try tbs.node(0x02)
+        _ = try tbs.node(0x30)
+        return (try tbs.node(0x30), serial)
+    }
+    static func inspect(_ data: Data, detached: Data? = nil, allowedFingerprints: Set<String>? = nil) -> CMSCheck {
+        var result = CMSCheck()
+        #if canImport(CryptoKit) && canImport(Security)
+        do {
+            guard data.count <= 8 * 1024 * 1024, (detached?.count ?? 0) <= 8 * 1024 * 1024 else { throw ProfileError.tooLarge }
+            var input = DERReader(bytes: Array(data))
+            var content = DERReader(bytes: try input.node(0x30))
+            guard done(input), try content.node(0x06) == cmsOID + [2] else { throw ProfileError.invalid }
+            var explicit = DERReader(bytes: try content.node(0xa0))
+            var signed = DERReader(bytes: try explicit.node(0x30))
+            guard done(content), done(explicit), try signed.node(0x02) == [1] else { throw ProfileError.invalid }
+            var algorithms = DERReader(bytes: try signed.node(0x31))
+            let digestOID = try algorithm(&algorithms)
+            guard done(algorithms) else { throw ProfileError.invalid }
+            var encapsulated = DERReader(bytes: try signed.node(0x30))
+            guard try encapsulated.node(0x06) == cmsOID + [1] else { throw ProfileError.invalid }
+            let payload: Data
+            if let detached = detached {
+                guard done(encapsulated) else { throw ProfileError.invalid }
+                payload = detached
+            } else {
+                var wrapped = DERReader(bytes: try encapsulated.node(0xa0))
+                payload = Data(try wrapped.node(0x04))
+                guard done(wrapped), done(encapsulated) else { throw ProfileError.invalid }
+            }
+            var certSet = DERReader(bytes: try signed.node(0xa0))
+            var certificates: [Data] = []
+            while !done(certSet) {
+                guard certificates.count < 16 else { throw ProfileError.tooLarge }
+                let start = certSet.offset
+                _ = try certSet.node(0x30)
+                guard certSet.offset - start <= 1024 * 1024 else { throw ProfileError.tooLarge }
+                certificates.append(Data(certSet.bytes[start..<certSet.offset]))
+            }
+            // Revocation info and multi-signer CMS are outside this subset.
+            var signers = DERReader(bytes: try signed.node(0x31))
+            var signer = DERReader(bytes: try signers.node(0x30))
+            guard done(signed), done(signers), try signer.node(0x02) == [1] else { throw ProfileError.invalid }
+            var sid = DERReader(bytes: try signer.node(0x30))
+            let issuer = try sid.node(0x30), serial = try sid.node(0x02)
+            guard done(sid), try algorithm(&signer) == digestOID else { throw ProfileError.invalid }
+            let attrsStart = signer.offset
+            var attrs = DERReader(bytes: try signer.node(0xa0))
+            var signedBytes = Data(signer.bytes[attrsStart..<signer.offset])
+            signedBytes[0] = 0x31
+            var declaredDigest: Data? = nil, typeSeen = false, seen = Set<Data>()
+            var prior: [UInt8]? = nil
+            var count = 0
+            while !done(attrs) {
+                count += 1
+                guard count <= 64 else { throw ProfileError.tooLarge }
+                let start = attrs.offset
+                var attr = DERReader(bytes: try attrs.node(0x30))
+                let encoded = Array(attrs.bytes[start..<attrs.offset])
+                if let prior = prior, encoded.lexicographicallyPrecedes(prior) { throw ProfileError.invalid }
+                prior = encoded
+                let oid = try attr.node(0x06)
+                guard seen.insert(Data(oid)).inserted else { throw ProfileError.invalid }
+                var values = DERReader(bytes: try attr.node(0x31))
+                guard done(attr) else { throw ProfileError.invalid }
+                if oid == attrOID + [3] {
+                    guard try values.node(0x06) == cmsOID + [1], done(values) else { throw ProfileError.invalid }
+                    typeSeen = true
+                } else if oid == attrOID + [4] {
+                    declaredDigest = Data(try values.node(0x04))
+                    guard done(values) else { throw ProfileError.invalid }
+                }
+            }
+            guard typeSeen, let declaredDigest = declaredDigest else { throw ProfileError.invalid }
+            let sigOID = try algorithm(&signer)
+            let signature = Data(try signer.node(0x04))
+            if peek(signer) == 0xa1 { _ = try signer.node(0xa1) }
+            guard done(signer), !signature.isEmpty else { throw ProfileError.invalid }
+            let digest: Data
+            let rsa: SecKeyAlgorithm, ec: SecKeyAlgorithm
+            let rsaSuffix: UInt8, ecSuffix: UInt8
+            switch digestOID {
+            case sha2OID + [1]:
+                result.digestAlgorithm = "SHA-256"; digest = Data(SHA256.hash(data: payload))
+                rsa = .rsaSignatureMessagePKCS1v15SHA256; ec = .ecdsaSignatureMessageX962SHA256; rsaSuffix = 11; ecSuffix = 2
+            case sha2OID + [2]:
+                result.digestAlgorithm = "SHA-384"; digest = Data(SHA384.hash(data: payload))
+                rsa = .rsaSignatureMessagePKCS1v15SHA384; ec = .ecdsaSignatureMessageX962SHA384; rsaSuffix = 12; ecSuffix = 3
+            case sha2OID + [3]:
+                result.digestAlgorithm = "SHA-512"; digest = Data(SHA512.hash(data: payload))
+                rsa = .rsaSignatureMessagePKCS1v15SHA512; ec = .ecdsaSignatureMessageX962SHA512; rsaSuffix = 13; ecSuffix = 4
+            default: return result
+            }
+            result.contentDigestMatches = digest == declaredDigest
+            let matches = certificates.filter { cert in
+                guard let identity = try? identity(cert) else { return false }
+                return identity.issuer == issuer && identity.serial == serial
+            }
+            guard matches.count == 1, let signerData = matches.first,
+                  let cert = SecCertificateCreateWithData(nil, signerData as CFData),
+                  let key = SecCertificateCopyKey(cert) else {
+                result.status = "Signer certificate not uniquely identified"; return result
+            }
+            result.signerFingerprint = SHA256.hash(data: signerData).map { String(format: "%02x", $0) }.joined()
+            if let allowed = allowedFingerprints, !allowed.isEmpty, let hash = result.signerFingerprint {
+                result.signerMatchesProfileCertificate = allowed.contains(hash)
+            }
+            let selected: SecKeyAlgorithm
+            if sigOID == rsaOID + [1] || sigOID == rsaOID + [rsaSuffix] { selected = rsa }
+            else if sigOID == ecdsaOID + [ecSuffix] { selected = ec }
+            else { result.status = "Unsupported signature algorithm"; return result }
+            guard SecKeyIsAlgorithmSupported(key, .verify, selected) else {
+                result.status = "Unsupported key or signature algorithm"; return result
+            }
+            result.signatureMatches = SecKeyVerifySignature(key, selected, signedBytes as CFData, signature as CFData, nil)
+            result.basicCertificateTrust = CertificateInspector.inspect(signerData, additionalCertificates: certificates).offlineChain?.trusted
+            result.status = result.contentDigestMatches == true && result.signatureMatches == true
+                ? "Payload digest and signer signature match"
+                : "Digest or signature mismatch"
+        } catch { return result }
+        #endif
+        return result
     }
 }
 
@@ -154,6 +317,6 @@ enum ProfileInspector {
             entitlementKeys: entitlements.keys.sorted(), developmentDebugging: entitlements["get-task-allow"] as? Bool,
             allDevices: root["ProvisionsAllDevices"] as? Bool, source: source,
             verification: "Profile CMS authenticity not verified; certificate trust results are separate.",
-            profileUUID: root["UUID"] as? String, classification: classification, certificates: Array(certs.prefix(16)).map(CertificateInspector.inspect), profileSHA256: profileHash, cmsCertificateInventory: certificateInventory(signed), derProfilePresent: root["DER-Encoded-Profile"] is Data, derProfileByteCount: (root["DER-Encoded-Profile"] as? Data)?.count)
+            profileUUID: root["UUID"] as? String, classification: classification, certificates: Array(certs.prefix(16)).map(CertificateInspector.inspect), profileSHA256: profileHash, cmsCertificateInventory: certificateInventory(signed), derProfilePresent: root["DER-Encoded-Profile"] is Data, derProfileByteCount: (root["DER-Encoded-Profile"] as? Data)?.count, cmsCheck: CMSInspector.inspect(data), nestedCMSCheck: (root["DER-Encoded-Profile"] as? Data).map { CMSInspector.inspect($0) })
     }
 }
