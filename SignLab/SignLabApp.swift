@@ -15,8 +15,13 @@ struct Dashboard: View {
     @State private var signatureStatus = "Not inspected"
     @State private var importing = false
     @State private var importKind: ImportKind = .profile
-    @State private var reportText = ""
-    @State private var showingExport = false
+    private struct PreparedExport: Identifiable {
+        let id: UUID
+        let text: String
+        let fileURL: URL
+        let byteCount: Int
+    }
+    @State private var preparedExport: PreparedExport?
     @State private var reports: [DiagnosticReport] = []
     @State private var historyStatus = ""
     @State private var historyAvailable = true
@@ -67,14 +72,33 @@ struct Dashboard: View {
                     }
                 } catch { historyStatus = error.localizedDescription }
             }
-            .sheet(isPresented: $showingExport) {
+            .sheet(item: $preparedExport) { export in
                 NavigationStack {
-                    ScrollView { Text(reportText).font(.system(.footnote, design: .monospaced)).textSelection(.enabled).padding() }
-                        .navigationTitle("Diagnostic report").navigationBarTitleDisplayMode(.inline)
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) { Button("Done") { showingExport = false } }
-                            ToolbarItem(placement: .primaryAction) { ShareLink(item: reportText) }
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("JSON report · \(export.byteCount) bytes")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Text(export.text)
+                                .font(.system(.footnote, design: .monospaced))
+                                .foregroundStyle(Color.primary)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
+                        .padding()
+                    }
+                    .navigationTitle("Diagnostic report")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Done") { preparedExport = nil } }
+                        ToolbarItemGroup(placement: .primaryAction) {
+                            Button {
+                                UIPasteboard.general.string = export.text
+                            } label: { Image(systemName: "doc.on.doc") }
+                            .accessibilityLabel("Copy diagnostic JSON")
+                            ShareLink(item: export.fileURL)
+                        }
+                    }
                 }
             }
             .confirmationDialog("Delete all local research snapshots?", isPresented: $confirmClear, titleVisibility: .visible) {
@@ -248,7 +272,32 @@ struct Dashboard: View {
         catch { historyStatus = "Snapshot not saved: \(error.localizedDescription)" }
     }
     private func prepareReport(_ report: DiagnosticReport) {
-        do { reportText = String(decoding: try ResearchStore.encoder().encode(report), as: UTF8.self); showingExport = true }
-        catch { historyStatus = "Report generation failed." }
+        do {
+            let data = try ResearchStore.encoder().encode(report)
+            guard !data.isEmpty, let text = String(data: data, encoding: .utf8), !text.isEmpty else {
+                throw ProfileError.invalid
+            }
+            // Ensure the exported bytes can be decoded as the expected report before presenting.
+            _ = try ResearchStore.importReport(data)
+            let id = UUID()
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("SignLab-Diagnostic-Exports", isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            // Retain recent exports for the system share sheet; remove stale temporary exports.
+            if let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]) {
+                for file in files where file.pathExtension == "json" && file.lastPathComponent.hasPrefix("SignLab-Diagnostic-") {
+                    if let date = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                       Date().timeIntervalSince(date) > 86400 {
+                        try? FileManager.default.removeItem(at: file)
+                    }
+                }
+            }
+            let file = directory.appendingPathComponent("SignLab-Diagnostic-\(id.uuidString).json")
+            try data.write(to: file, options: .atomic)
+            guard try Data(contentsOf: file) == data else { throw ProfileError.invalid }
+            preparedExport = PreparedExport(id: id, text: text, fileURL: file, byteCount: data.count)
+        } catch {
+            historyStatus = "Report generation failed: \(error.localizedDescription)"
+        }
     }
 }
