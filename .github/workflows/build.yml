@@ -36,7 +36,7 @@ jobs:
           if ! command -v xcodegen >/dev/null; then brew install xcodegen; fi
       - name: Test profile parser
         run: |
-          swiftc SignLab/Profile.swift Tests/main.swift -o /tmp/signlab-tests
+          swiftc SignLab/Profile.swift SignLab/Research.swift Tests/main.swift -o /tmp/signlab-tests
           /tmp/signlab-tests
       - name: Build unsigned device application
         run: |
@@ -48,10 +48,10 @@ jobs:
           cp -R build/Build/Products/Release-iphoneos/SignLab.app dist/Payload/
           xcrun lipo dist/Payload/SignLab.app/SignLab -verify_arch arm64
           cd dist
-          /usr/bin/zip -qry SignLab-0.0.1.ipa Payload
-          /usr/bin/unzip -tq SignLab-0.0.1.ipa
+          /usr/bin/zip -qry SignLab-0.0.2.ipa Payload
+          /usr/bin/unzip -tq SignLab-0.0.2.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: SignLab-0.0.1-unsigned
-          path: dist/SignLab-0.0.1.ipa
+          name: SignLab-0.0.2-unsigned
+          path: dist/SignLab-0.0.2.ipa
           if-no-files-found: error
