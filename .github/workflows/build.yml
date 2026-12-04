@@ -1,0 +1,39 @@
+name: Build SignLab IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          if ! command -v xcodegen >/dev/null; then brew install xcodegen; fi
+      - name: Test profile parser
+        run: |
+          swiftc SignLab/Profile.swift Tests/main.swift -o /tmp/signlab-tests
+          /tmp/signlab-tests
+      - name: Build unsigned device application
+        run: |
+          xcodegen generate
+          xcodebuild -project SignLab.xcodeproj -scheme SignLab -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Package IPA
+        run: |
+          mkdir -p dist/Payload
+          cp -R build/Build/Products/Release-iphoneos/SignLab.app dist/Payload/
+          xcrun lipo -verify_arch arm64 dist/Payload/SignLab.app/SignLab
+          cd dist
+          /usr/bin/zip -qry SignLab-0.0.1.ipa Payload
+          /usr/bin/unzip -tq SignLab-0.0.1.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SignLab-0.0.1-unsigned
+          path: dist/SignLab-0.0.1.ipa
+          if-no-files-found: error
