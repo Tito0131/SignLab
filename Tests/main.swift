@@ -215,3 +215,19 @@ let decodedNine = try ResearchStore.importReport(bytesNine)
 precondition(decodedNine.signature?.entitlementValueComparison?.count == 2)
 precondition(!String(decoding: try! JSONEncoder().encode(comparisonNine), as: UTF8.self).contains("PRIVATE"))
 print("Static entitlement comparison, privacy and schema 9 compatibility tests passed.")
+
+
+// Separately hash the bytes before and within the signature region.
+// Synthetic CMS bytes are unverified metadata, not an authentic signature.
+#if canImport(CryptoKit)
+let regionTen = try ExecutableInspector.inspect(cmsExecutable)
+precondition(regionTen.preSignatureByteCount == 48)
+precondition(regionTen.trailingByteCount == 0)
+precondition(regionTen.preSignatureSHA256 == SHA256.hash(data: cmsExecutable.prefix(48)).map { String(format: "%02x", $0) }.joined())
+precondition(regionTen.signatureRegionSHA256 == SHA256.hash(data: cmsExecutable.dropFirst(48)).map { String(format: "%02x", $0) }.joined())
+let diagnosticTen = DiagnosticReport(schemaVersion: 10, capturedAt: experiment.capturedAt, osVersion: experiment.osVersion, model: experiment.model, bundleIdentifier: experiment.bundleIdentifier, version: "0.0.10", profile: p, profileStatus: "test", device: nil, signature: regionTen, signatureStatus: "test")
+let decodedTen = try ResearchStore.importReport(ResearchStore.encoder().encode(diagnosticTen))
+precondition(decodedTen.signature?.preSignatureSHA256 == regionTen.preSignatureSHA256)
+precondition(ResearchComparison.compare(decodedTen, decodedTen).first { $0.field == "Pre-signature bytes SHA-256" }?.changed == false)
+print("Renewal region fingerprints and schema 10 compatibility tests passed.")
+#endif
