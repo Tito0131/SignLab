@@ -90,6 +90,25 @@ enum ProfileInspector {
             return CMSCertificateInventory(x509ChoiceCount: x509, otherChoiceCount: other, status: "Partial or malformed certificate inventory", members: members)
         }
     }
+    // Detached CMS content is supported here for inventory only. No signer,
+    // signed attributes, certificate trust or signature is authenticated.
+    static func detachedCMSInventory(_ data: Data) throws -> CMSCertificateInventory {
+        guard data.count <= 8 * 1024 * 1024 else { throw ProfileError.tooLarge }
+        var outer = DERReader(bytes: Array(data))
+        var content = DERReader(bytes: try outer.node(0x30))
+        guard outer.offset == outer.bytes.count,
+              try content.node(0x06) == [0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x07,0x02] else { throw ProfileError.invalid }
+        var explicit = DERReader(bytes: try content.node(0xa0))
+        var signed = DERReader(bytes: try explicit.node(0x30))
+        guard content.offset == content.bytes.count, explicit.offset == explicit.bytes.count else { throw ProfileError.invalid }
+        _ = try signed.node(0x02)
+        _ = try signed.node(0x31)
+        var encapsulated = DERReader(bytes: try signed.node(0x30))
+        guard try encapsulated.node(0x06) == [0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x07,0x01] else { throw ProfileError.invalid }
+        if encapsulated.offset < encapsulated.bytes.count { _ = try encapsulated.node(0xa0) }
+        guard encapsulated.offset == encapsulated.bytes.count else { throw ProfileError.invalid }
+        return certificateInventory(signed)
+    }
     static func inspect(_ data: Data, source: String) throws -> ProfileSummary {
         guard data.count <= 8 * 1024 * 1024 else { throw ProfileError.tooLarge }
         var outer = DERReader(bytes: Array(data))
