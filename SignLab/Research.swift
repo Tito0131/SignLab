@@ -36,6 +36,9 @@ struct OfflineChainSummary: Codable {
 // authenticate the provisioning profile or prove that iOS accepts an app.
 enum CertificateInspector {
     static func inspect(_ data: Data) -> CertificateSummary {
+        inspect(data, additionalCertificates: [])
+    }
+    static func inspect(_ data: Data, additionalCertificates: [Data]) -> CertificateSummary {
         let parsed = try? metadata(data)
         var fingerprint: String? = nil
         #if canImport(CryptoKit)
@@ -45,8 +48,12 @@ enum CertificateInspector {
         var chain: OfflineChainSummary? = nil
         #if canImport(Security)
         if let cert = SecCertificateCreateWithData(nil, data as CFData) {
+            // Supplemental CMS entries are untrusted chain candidates, never custom trust anchors.
+            let candidates = [cert] + additionalCertificates.prefix(15).filter { $0 != data && $0.count <= 1024 * 1024 }.compactMap {
+                SecCertificateCreateWithData(nil, $0 as CFData)
+            }
             var trust: SecTrust?
-            if SecTrustCreateWithCertificates(cert, SecPolicyCreateBasicX509(), &trust) == errSecSuccess,
+            if SecTrustCreateWithCertificates(candidates as CFArray, SecPolicyCreateBasicX509(), &trust) == errSecSuccess,
                let trust = trust, SecTrustSetNetworkFetchAllowed(trust, false) == errSecSuccess {
                 var failure: CFError?
                 let accepted = SecTrustEvaluateWithError(trust, &failure)
@@ -146,6 +153,7 @@ struct SignatureSummary: Codable {
     var alternateDirectoryFailures: Int? = nil
     var executableCMSInventory: CMSCertificateInventory? = nil
     var executableCMSInventoryStatus: String? = nil
+    var matchedDeveloperCertificateChecks: [CertificateSummary]? = nil
 }
 
 struct CodeDirectorySummary: Codable {
@@ -249,7 +257,7 @@ enum ExecutableInspector {
     // Only the installed application's own, thin 64-bit Mach-O is inspected.
     // No executable is run, changed, or loaded from an imported file.
     static let maxBytes = 64 * 1024 * 1024
-    static func inspect(_ data: Data) throws -> SignatureSummary {
+    static func inspect(_ data: Data, developerCertificateFingerprints: Set<String> = []) throws -> SignatureSummary {
         guard data.count <= maxBytes else { throw ProfileError.tooLarge }
         func u32(_ offset: Int, big: Bool = false) throws -> UInt32 {
             guard offset >= 0, offset <= data.count - 4 else { throw ProfileError.invalid }
@@ -285,6 +293,7 @@ enum ExecutableInspector {
         var cmsPresent = false
         var executableCMSInventory: CMSCertificateInventory? = nil
         var cmsInventoryStatus: String? = nil
+        var matchedDeveloperChecks: [CertificateSummary]? = nil
         var directorySummary: CodeDirectorySummary? = nil
         if let r = range {
             let start = r.lowerBound
@@ -312,8 +321,23 @@ enum ExecutableInspector {
                         do {
                             guard len <= 8 * 1024 * 1024 + 8 else { throw ProfileError.tooLarge }
                             let payload = Data(data[(data.startIndex+blob+8)..<(data.startIndex+blob+len)])
-                            executableCMSInventory = try ProfileInspector.detachedCMSInventory(payload)
+                            var certificates: [Data] = []
+                            executableCMSInventory = try ProfileInspector.detachedCMSInventory(payload) { certificate in
+                                certificates.append(certificate)
+                            }
                             cmsInventoryStatus = "Unverified executable CMS inventory extracted"
+                            if executableCMSInventory?.status == "Unverified certificate choices inventoried",
+                               !developerCertificateFingerprints.isEmpty {
+                                var seenFingerprints = Set<String>()
+                                var checks: [CertificateSummary] = []
+                                for certificate in certificates {
+                                    guard let fingerprint = CertificateInspector.inventoryMember(certificate).sha256,
+                                          developerCertificateFingerprints.contains(fingerprint),
+                                          seenFingerprints.insert(fingerprint).inserted else { continue }
+                                    checks.append(CertificateInspector.inspect(certificate, additionalCertificates: certificates))
+                                }
+                                matchedDeveloperChecks = checks
+                            }
                         } catch {
                             cmsInventoryStatus = "Executable CMS inventory unavailable: unsupported or malformed encoding"
                         }
@@ -344,7 +368,7 @@ enum ExecutableInspector {
         #if canImport(CryptoKit)
         hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         #endif
-        return SignatureSummary(format: "Mach-O 64-bit", architecture: arch, signaturePresent: range != nil, signatureBytes: range?.count, xmlEntitlementKeys: keys, derEntitlementsPresent: der, executableSHA256: hash, verification: "Static metadata and limited CodeDirectory and entitlement blob consistency only; CMS authenticity, full signature integrity and effective runtime entitlements not verified.", codeDirectory: directorySummary, alternateCodeDirectories: range == nil ? nil : alternateSummaries, alternateDirectoryFailures: range == nil ? nil : alternateFailures, executableCMSInventory: executableCMSInventory, executableCMSInventoryStatus: cmsInventoryStatus)
+        return SignatureSummary(format: "Mach-O 64-bit", architecture: arch, signaturePresent: range != nil, signatureBytes: range?.count, xmlEntitlementKeys: keys, derEntitlementsPresent: der, executableSHA256: hash, verification: "Static metadata and limited CodeDirectory and entitlement blob consistency only; CMS authenticity, full signature integrity and effective runtime entitlements not verified.", codeDirectory: directorySummary, alternateCodeDirectories: range == nil ? nil : alternateSummaries, alternateDirectoryFailures: range == nil ? nil : alternateFailures, executableCMSInventory: executableCMSInventory, executableCMSInventoryStatus: cmsInventoryStatus, matchedDeveloperCertificateChecks: matchedDeveloperChecks)
     }
 }
 
@@ -421,7 +445,7 @@ enum ResearchStore {
     static func importReport(_ data: Data) throws -> DiagnosticReport {
         guard data.count <= maxReportBytes else { throw ProfileError.tooLarge }
         let r = try decoder().decode(DiagnosticReport.self, from: data)
-        guard [1, 2, 3, 4, 5, 6, 7].contains(r.schemaVersion), r.capturedAt.timeIntervalSince1970.isFinite else { throw ProfileError.invalid }
+        guard [1, 2, 3, 4, 5, 6, 7, 8].contains(r.schemaVersion), r.capturedAt.timeIntervalSince1970.isFinite else { throw ProfileError.invalid }
         return r
     }
     static func adding(_ r: DiagnosticReport, to existing: [DiagnosticReport]) -> [DiagnosticReport] {
