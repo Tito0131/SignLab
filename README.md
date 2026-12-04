@@ -31,3 +31,6 @@ Adds offline basic X.509 chain diagnostics using the system trust evaluator with
 
 ## 0.0.6
 Displays the platform's descriptive trust error and bounded metadata (issuer, validity and SHA-256) of up to 16 unverified X.509 entries in the provisioning CMS certificate inventory. No certificates are installed, no trust anchors or policies are changed, and no CMS authenticity is claimed. Schema 6 imports earlier reports.
+
+## 0.0.7
+Adds read-only bounded certificate inventory for the executable's CMS signature, separate from provisioning CMS and developer certificate lists. Displays issuer, validity, fingerprints and informational fingerprint intersection for the installed app. Does not identify or authenticate the signer, modify trust settings, or verify CMS authenticity. Schema 7 accepts previous reports. No signing or policy changes.
