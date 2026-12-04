@@ -364,3 +364,21 @@ let decodedFifteen = try ResearchStore.importReport(ResearchStore.encoder().enco
 precondition(decodedFifteen.schemaVersion == 15)
 precondition(decodedFifteen.profile?.cmsCheck?.evaluationStage == p.cmsCheck?.evaluationStage)
 print("CMS stage reporting and schema 15 compatibility tests passed.")
+
+
+#if canImport(Security) && canImport(CryptoKit)
+if let fixture = ProcessInfo.processInfo.environment["SIGNLAB_CMS_FIXTURE"] {
+    let legacy = try Data(contentsOf: URL(fileURLWithPath: fixture + "/legacy.der"))
+    let check = CMSInspector.inspect(legacy)
+    precondition(check.digestAlgorithm == "SHA-1" && check.legacyDigest == true)
+    precondition(check.digestOIDHex == "2b0e03021a")
+    precondition(check.contentDigestMatches == true && check.signatureMatches == true)
+    precondition(check.basicCertificateTrust != true)
+    var corrupt = legacy
+    corrupt[corrupt.count - 1] ^= 1
+    precondition(CMSInspector.inspect(corrupt).signatureMatches != true)
+}
+#endif
+let reportSixteen = DiagnosticReport(schemaVersion: 16, capturedAt: issueEleven, osVersion: "test", model: "iPhone", bundleIdentifier: "example.signlab", version: "0.0.16", profile: p, profileStatus: "test", device: nil, signature: signatureThirteen, signatureStatus: "test")
+precondition(try! ResearchStore.importReport(ResearchStore.encoder().encode(reportSixteen)).schemaVersion == 16)
+print("Legacy CMS verification and schema 16 compatibility tests passed.")
