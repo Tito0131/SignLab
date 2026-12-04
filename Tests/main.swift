@@ -324,3 +324,32 @@ let decodedThirteen = try ResearchStore.importReport(ResearchStore.encoder().enc
 precondition(decodedThirteen.signature?.derEntitlementInspection?.keys?.count == 2)
 precondition(p.derProfilePresent == false)
 print("DER read-only decoding, XML comparison, malformed input, privacy and schema 13 tests passed.")
+
+
+// CMS checks must never report success for a certificate inventory without a signer.
+let incompleteFourteen = CMSInspector.inspect(cms)
+precondition(incompleteFourteen.signatureMatches == nil)
+precondition(incompleteFourteen.contentDigestMatches == nil)
+precondition(CMSInspector.inspect(Data([0x30, 0x80])).signatureMatches == nil)
+#if canImport(Security) && canImport(CryptoKit)
+if let fixture = ProcessInfo.processInfo.environment["SIGNLAB_CMS_FIXTURE"] {
+    let attached = try Data(contentsOf: URL(fileURLWithPath: fixture + "/attached.der"))
+    let detached = try Data(contentsOf: URL(fileURLWithPath: fixture + "/detached.der"))
+    let payload = try Data(contentsOf: URL(fileURLWithPath: fixture + "/payload"))
+    let a = CMSInspector.inspect(attached)
+    precondition(a.contentDigestMatches == true && a.signatureMatches == true)
+    precondition(a.basicCertificateTrust != true) // self-signed throwaway fixture is not trusted
+    let b = CMSInspector.inspect(detached, detached: payload)
+    precondition(b.contentDigestMatches == true && b.signatureMatches == true)
+    let wrong = CMSInspector.inspect(detached, detached: payload + Data([0]))
+    precondition(wrong.contentDigestMatches == false && wrong.signatureMatches == true)
+    var corrupted = detached
+    corrupted[corrupted.count - 1] ^= 1
+    let c = CMSInspector.inspect(corrupted, detached: payload)
+    precondition(c.signatureMatches != true)
+}
+#endif
+let reportFourteen = DiagnosticReport(schemaVersion: 14, capturedAt: issueEleven, osVersion: "test", model: "iPhone", bundleIdentifier: "example.signlab", version: "0.0.14", profile: p, profileStatus: "test", device: nil, signature: signatureThirteen, signatureStatus: "test")
+let decodedFourteen = try ResearchStore.importReport(ResearchStore.encoder().encode(reportFourteen))
+precondition(decodedFourteen.profile?.cmsCheck?.signatureMatches == nil)
+print("CMS subset, malformed-input handling and schema 14 compatibility tests passed.")
