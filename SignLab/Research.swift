@@ -94,6 +94,78 @@ struct SignatureSummary: Codable {
     let derEntitlementsPresent: Bool?
     let executableSHA256: String?
     let verification: String
+    var codeDirectory: CodeDirectorySummary? = nil
+}
+
+struct CodeDirectorySummary: Codable {
+    let formatVersion: String
+    let hashAlgorithm: String
+    let codeSlotCount: Int
+    let signedByteCount: UInt64
+    let pageSizeBytes: Int?
+    let matchingCodeSlots: Int?
+    let integrityStatus: String
+    let cmsContainerPresent: Bool
+}
+
+// This is a consistency check of the primary CodeDirectory against on-disk bytes,
+// not CMS verification, trust evaluation or a replacement for iOS policy.
+enum CodeDirectoryInspector {
+    static func inspect(_ directory: Data, executable: Data, signatureStart: Int, cmsPresent: Bool) throws -> CodeDirectorySummary {
+        let bytes = Array(directory)
+        func word(_ i: Int) throws -> UInt32 {
+            guard i >= 0, i <= bytes.count - 4 else { throw ProfileError.invalid }
+            return UInt32(bytes[i]) << 24 | UInt32(bytes[i+1]) << 16 | UInt32(bytes[i+2]) << 8 | UInt32(bytes[i+3])
+        }
+        guard bytes.count >= 44, try word(0) == 0xfade0c02, Int(try word(4)) == bytes.count else { throw ProfileError.invalid }
+        let version = try word(8)
+        let hashOffset = Int(try word(16))
+        let special = Int(try word(24))
+        let slots = Int(try word(28))
+        var limit = UInt64(try word(32))
+        let hashSize = Int(bytes[36]), hashType = bytes[37], pageExponent = Int(bytes[39])
+        let label = hashType == 1 ? "SHA-1" : hashType == 2 ? "SHA-256" : hashType == 3 ? "SHA-256 (truncated)" : hashType == 4 ? "SHA-384" : "Unsupported"
+        let page = pageExponent > 0 && pageExponent <= 20 ? 1 << pageExponent : nil
+        var status = "Not evaluated: unsupported CodeDirectory layout or algorithm."
+        var matching: Int? = nil
+        func result() -> CodeDirectorySummary {
+            CodeDirectorySummary(formatVersion: String(format: "0x%05x", version), hashAlgorithm: label, codeSlotCount: slots, signedByteCount: limit, pageSizeBytes: page, matchingCodeSlots: matching, integrityStatus: status, cmsContainerPresent: cmsPresent)
+        }
+        // Conservative support for known layouts with contiguous code slots.
+        guard version >= 0x20001, version <= 0x20600 else { return result() }
+        let minimum = version >= 0x20600 ? 108 : version >= 0x20500 ? 96 : version >= 0x20400 ? 88 : version >= 0x20300 ? 64 : version >= 0x20200 ? 52 : version >= 0x20100 ? 48 : 44
+        guard bytes.count >= minimum else { throw ProfileError.invalid }
+        if version >= 0x20100, try word(44) != 0 { status = "Not evaluated: scattered code slots."; return result() }
+        if version >= 0x20300 {
+            let extended = UInt64(try word(56)) << 32 | UInt64(try word(60))
+            if extended != 0 { limit = extended }
+        }
+        guard signatureStart >= 0, signatureStart <= executable.count,
+              limit > 0, limit <= UInt64(signatureStart), slots > 0, slots <= 131072,
+              hashSize > 0, hashSize <= 64, hashOffset >= minimum, hashOffset <= bytes.count,
+              special <= (hashOffset-minimum)/hashSize, slots <= (bytes.count-hashOffset)/hashSize else { throw ProfileError.invalid }
+        guard let page = page else { status = "Not evaluated: unpaged or unsupported page size."; return result() }
+        let size = Int(limit)
+        guard slots == (size + page - 1)/page else { throw ProfileError.invalid }
+        guard (hashType == 2 && hashSize == 32) || (hashType == 3 && hashSize == 20) else { return result() }
+        #if canImport(CryptoKit)
+        var matches = 0
+        for index in 0..<slots {
+            let start = index * page, end = min(start + page, size)
+            let payload = executable[(executable.startIndex+start)..<(executable.startIndex+end)]
+            let digest = Array(SHA256.hash(data: payload).prefix(hashSize))
+            let expected = hashOffset + index * hashSize
+            if digest.elementsEqual(bytes[expected..<(expected+hashSize)]) { matches += 1 }
+        }
+        matching = matches
+        if matches != slots { status = "Code page hash mismatch in primary CodeDirectory." }
+        else if size != signatureStart { status = "All declared code page hashes match; coverage ends before signature." }
+        else { status = "All declared code page hashes match primary CodeDirectory." }
+        #else
+        status = "Not evaluated: SHA-256 implementation unavailable."
+        #endif
+        return result()
+    }
 }
 
 enum ExecutableInspector {
@@ -128,6 +200,9 @@ enum ExecutableInspector {
         }
         guard pos == 32 + size else { throw ProfileError.invalid }
         var keys: [String]? = nil, der: Bool? = nil
+        var primaryDirectory: Data? = nil
+        var cmsPresent = false
+        var directorySummary: CodeDirectorySummary? = nil
         if let r = range {
             let start = r.lowerBound
             guard try u32(start, big: true) == 0xfade0cc0 else { throw ProfileError.invalid }
@@ -141,7 +216,12 @@ enum ExecutableInspector {
                 guard offset >= indexEnd, offset <= total - 8, seen.insert(slot).inserted else { throw ProfileError.invalid }
                 let blob = start+offset, magic = try u32(blob, big: true), len = Int(try u32(blob+4, big: true))
                 guard len >= 8, len <= total-offset else { throw ProfileError.invalid }
-                if slot == 5 {
+                if slot == 0 {
+                    guard magic == 0xfade0c02 else { throw ProfileError.invalid }
+                    primaryDirectory = Data(data[(data.startIndex+blob)..<(data.startIndex+blob+len)])
+                } else if slot == 0x10000 {
+                    cmsPresent = magic == 0xfade0b01
+                } else if slot == 5 {
                     guard magic == 0xfade7171, len <= 1024*1024 else { throw ProfileError.invalid }
                     let plist = Data(data[(data.startIndex+blob+8)..<(data.startIndex+blob+len)])
                     guard let values = try PropertyListSerialization.propertyList(from: plist, options: [], format: nil) as? [String: Any] else { throw ProfileError.invalid }
@@ -150,12 +230,17 @@ enum ExecutableInspector {
                     guard magic == 0xfade7172 else { throw ProfileError.invalid }; der = true
                 }
             }
+            if let directory = primaryDirectory {
+                // Keep the existing XML metadata available even if the optional
+                // consistency check cannot interpret a newer directory layout.
+                directorySummary = try? CodeDirectoryInspector.inspect(directory, executable: data, signatureStart: start, cmsPresent: cmsPresent)
+            }
         }
         var hash: String? = nil
         #if canImport(CryptoKit)
         hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         #endif
-        return SignatureSummary(format: "Mach-O 64-bit", architecture: arch, signaturePresent: range != nil, signatureBytes: range?.count, xmlEntitlementKeys: keys, derEntitlementsPresent: der, executableSHA256: hash, verification: "Static metadata only; signature integrity and effective runtime entitlements not verified.")
+        return SignatureSummary(format: "Mach-O 64-bit", architecture: arch, signaturePresent: range != nil, signatureBytes: range?.count, xmlEntitlementKeys: keys, derEntitlementsPresent: der, executableSHA256: hash, verification: "Static metadata and limited primary CodeDirectory consistency only; CMS authenticity, full signature integrity and effective runtime entitlements not verified.", codeDirectory: directorySummary)
     }
 }
 
@@ -178,6 +263,8 @@ struct DiagnosticReport: Codable, Identifiable {
     let device: DeviceSummary?
     let signature: SignatureSummary?
     let signatureStatus: String?
+    var persistenceMarker: String? = nil
+    var persistenceMarkerCreatedAt: Date? = nil
     var id: String { "\(capturedAt.timeIntervalSince1970)|\(bundleIdentifier)|\(version)|\(profile?.source ?? "none")" }
 }
 
@@ -209,7 +296,11 @@ enum ResearchComparison {
             .init(field: "Authorized device count", before: value(old.profile?.deviceCount), after: value(new.profile?.deviceCount)),
             .init(field: "Profile entitlement keys", before: list(old.profile?.entitlementKeys), after: list(new.profile?.entitlementKeys)),
             .init(field: "Signed XML entitlement keys", before: list(old.signature?.xmlEntitlementKeys), after: list(new.signature?.xmlEntitlementKeys)),
-            .init(field: "Executable SHA-256", before: value(old.signature?.executableSHA256), after: value(new.signature?.executableSHA256))
+            .init(field: "Executable SHA-256", before: value(old.signature?.executableSHA256), after: value(new.signature?.executableSHA256)),
+            .init(field: "Primary code-page consistency", before: value(old.signature?.codeDirectory?.integrityStatus), after: value(new.signature?.codeDirectory?.integrityStatus)),
+            .init(field: "Profile file SHA-256", before: value(old.profile?.profileSHA256), after: value(new.profile?.profileSHA256)),
+            .init(field: "Local persistence marker", before: value(old.persistenceMarker), after: value(new.persistenceMarker)),
+            .init(field: "Marker creation", before: date(old.persistenceMarkerCreatedAt), after: date(new.persistenceMarkerCreatedAt))
         ]
     }
 }
@@ -226,7 +317,7 @@ enum ResearchStore {
     static func importReport(_ data: Data) throws -> DiagnosticReport {
         guard data.count <= maxReportBytes else { throw ProfileError.tooLarge }
         let r = try decoder().decode(DiagnosticReport.self, from: data)
-        guard [1, 2].contains(r.schemaVersion), r.capturedAt.timeIntervalSince1970.isFinite else { throw ProfileError.invalid }
+        guard [1, 2, 3].contains(r.schemaVersion), r.capturedAt.timeIntervalSince1970.isFinite else { throw ProfileError.invalid }
         return r
     }
     static func adding(_ r: DiagnosticReport, to existing: [DiagnosticReport]) -> [DiagnosticReport] {
