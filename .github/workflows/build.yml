@@ -2,7 +2,7 @@ name: Build SignLab IPA
 on:
   workflow_dispatch:
   push:
-    branches: [main, 'development/0.0.15']
+    branches: [main, 'development/0.0.16']
 permissions:
   contents: read
 jobs:
@@ -43,6 +43,7 @@ jobs:
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=SignLab Temporary Test' -keyout "$fixture/key.pem" -out "$fixture/cert.pem" >/dev/null 2>&1
           openssl smime -sign -binary -nodetach -nosmimecap -md sha256 -in "$fixture/payload" -signer "$fixture/cert.pem" -inkey "$fixture/key.pem" -outform DER -out "$fixture/attached.der"
           openssl smime -sign -binary -nosmimecap -md sha256 -in "$fixture/payload" -signer "$fixture/cert.pem" -inkey "$fixture/key.pem" -outform DER -out "$fixture/detached.der"
+          openssl smime -sign -binary -nodetach -nosmimecap -md sha1 -in "$fixture/payload" -signer "$fixture/cert.pem" -inkey "$fixture/key.pem" -outform DER -out "$fixture/legacy.der"
           SIGNLAB_CMS_FIXTURE="$fixture" /tmp/signlab-tests
       - name: Build unsigned device application
         run: |
@@ -54,10 +55,10 @@ jobs:
           cp -R build/Build/Products/Release-iphoneos/SignLab.app dist/Payload/
           xcrun lipo dist/Payload/SignLab.app/SignLab -verify_arch arm64
           cd dist
-          /usr/bin/zip -qry SignLab-0.0.15.ipa Payload
-          /usr/bin/unzip -tq SignLab-0.0.15.ipa
+          /usr/bin/zip -qry SignLab-0.0.16.ipa Payload
+          /usr/bin/unzip -tq SignLab-0.0.16.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: SignLab-0.0.15-unsigned
-          path: dist/SignLab-0.0.15.ipa
+          name: SignLab-0.0.16-unsigned
+          path: dist/SignLab-0.0.16.ipa
           if-no-files-found: error
