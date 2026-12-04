@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
 
 struct ProfileSummary: Codable {
     let name: String?
@@ -15,6 +18,7 @@ struct ProfileSummary: Codable {
     let profileUUID: String?
     let classification: String?
     let certificates: [CertificateSummary]?
+    var profileSHA256: String? = nil
 }
 
 enum ProfileError: LocalizedError {
@@ -77,6 +81,10 @@ enum ProfileInspector {
         let debugging = entitlements["get-task-allow"] as? Bool
         let classification = debugging == true ? "Development (inferred)" : allDevices ? "All-device distribution (inferred)" : devices > 0 ? "Device-limited distribution (inferred)" : "Other or unknown distribution"
         let certs = (root["DeveloperCertificates"] as? [Data]) ?? []
+        var profileHash: String? = nil
+        #if canImport(CryptoKit)
+        profileHash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        #endif
         return ProfileSummary(name: root["Name"] as? String, creation: root["CreationDate"] as? Date,
             expiration: root["ExpirationDate"] as? Date, appIdentifier: appID,
             deviceCount: (root["ProvisionedDevices"] as? [String])?.count ?? 0,
@@ -84,6 +92,6 @@ enum ProfileInspector {
             entitlementKeys: entitlements.keys.sorted(), developmentDebugging: entitlements["get-task-allow"] as? Bool,
             allDevices: root["ProvisionsAllDevices"] as? Bool, source: source,
             verification: "Profile CMS authenticity not verified; certificate trust results are separate.",
-            profileUUID: root["UUID"] as? String, classification: classification, certificates: Array(certs.prefix(16)).map(CertificateInspector.inspect))
+            profileUUID: root["UUID"] as? String, classification: classification, certificates: Array(certs.prefix(16)).map(CertificateInspector.inspect), profileSHA256: profileHash)
     }
 }
