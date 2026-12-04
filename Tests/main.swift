@@ -144,3 +144,14 @@ let decodedFive = try ResearchStore.importReport(ResearchStore.encoder().encode(
 precondition(decodedFive.schemaVersion == 5 && decodedFive.persistenceMarker == experiment.persistenceMarker)
 precondition(decodedFive.profile?.cmsCertificateInventory?.status == "CertificateSet not present")
 print("CMS certificate inventory and schema 5 compatibility tests passed.")
+
+
+let inventorySix = ProfileInspector.certificateInventory(DERReader(bytes: tlv(0xa0, Array(fakeCert))))
+precondition(inventorySix.x509ChoiceCount == 1 && inventorySix.members?.count == 1)
+precondition(inventorySix.members?.first?.issuer == "Test Issuer")
+#if canImport(CryptoKit)
+precondition(inventorySix.members?.first?.sha256?.count == 64)
+#endif
+let diagnosticSix = DiagnosticReport(schemaVersion: 6, capturedAt: experiment.capturedAt, osVersion: experiment.osVersion, model: experiment.model, bundleIdentifier: experiment.bundleIdentifier, version: "0.0.6", profile: p, profileStatus: "test", device: nil, signature: nil, signatureStatus: nil)
+precondition(try! ResearchStore.importReport(ResearchStore.encoder().encode(diagnosticSix)).schemaVersion == 6)
+print("Bounded CMS inventory metadata and schema 6 round-trip passed.")
