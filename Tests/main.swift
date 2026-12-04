@@ -70,3 +70,35 @@ if CommandLine.arguments.count > 2 {
     print("Real X.509 certificate metadata passed.")
 }
 print("Certificate metadata, Mach-O metadata, malformed input, baseline import, comparison and report round-trip tests passed.")
+
+
+#if canImport(CryptoKit)
+import CryptoKit
+let sampleCode = Data(repeating: 0x42, count: 4097)
+let firstPage = SHA256.hash(data: sampleCode.prefix(4096))
+let finalPage = SHA256.hash(data: sampleCode.suffix(1))
+var directory = Data(words([0xfade0c02, 108, 0x20001, 0, 44, 0, 0, 2, 4097], big: true))
+directory.append(contentsOf: [32, 2, 0, 12])
+directory.append(contentsOf: words([0], big: true))
+directory.append(contentsOf: firstPage)
+directory.append(contentsOf: finalPage)
+let goodDirectory = try CodeDirectoryInspector.inspect(directory, executable: sampleCode, signatureStart: sampleCode.count, cmsPresent: false)
+precondition(goodDirectory.matchingCodeSlots == 2 && goodDirectory.codeSlotCount == 2)
+var corruptedCode = sampleCode
+corruptedCode[0] = 0
+let mismatch = try CodeDirectoryInspector.inspect(directory, executable: corruptedCode, signatureStart: corruptedCode.count, cmsPresent: false)
+precondition(mismatch.matchingCodeSlots == 1)
+do {
+    _ = try CodeDirectoryInspector.inspect(Data(directory.dropLast()), executable: sampleCode, signatureStart: sampleCode.count, cmsPresent: false)
+    fatalError("Accepted truncated CodeDirectory")
+} catch { }
+precondition(p.profileSHA256?.count == 64)
+print("CodeDirectory consistency, mismatch and bounds tests passed.")
+#endif
+var experiment = DiagnosticReport(schemaVersion: 3, capturedAt: new.capturedAt, osVersion: new.osVersion, model: new.model, bundleIdentifier: new.bundleIdentifier, version: "0.0.3", profile: new.profile, profileStatus: new.profileStatus, device: new.device, signature: new.signature, signatureStatus: new.signatureStatus)
+experiment.persistenceMarker = "synthetic-local-test"
+experiment.persistenceMarkerCreatedAt = expiry
+let experimentRoundTrip = try ResearchStore.importReport(ResearchStore.encoder().encode(experiment))
+precondition(experimentRoundTrip.persistenceMarker == experiment.persistenceMarker && experimentRoundTrip.persistenceMarkerCreatedAt == expiry)
+precondition(roundTrip.persistenceMarker == nil && old.persistenceMarker == nil)
+print("Schema 3 persistence and previous report compatibility tests passed.")
