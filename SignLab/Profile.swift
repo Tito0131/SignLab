@@ -111,7 +111,7 @@ enum ProfileInspector {
         guard encapsulated.offset == encapsulated.bytes.count else { throw ProfileError.invalid }
         return certificateInventory(signed, certificateSink: certificateSink)
     }
-    static func inspect(_ data: Data, source: String) throws -> ProfileSummary {
+    static func inspect(_ data: Data, source: String, entitlementSink: (([String: Any]) -> Void)? = nil) throws -> ProfileSummary {
         guard data.count <= 8 * 1024 * 1024 else { throw ProfileError.tooLarge }
         var outer = DERReader(bytes: Array(data))
         var content = DERReader(bytes: try outer.node(0x30))
@@ -129,6 +129,8 @@ enum ProfileInspector {
               let root = try PropertyListSerialization.propertyList(from: plist, options: [], format: nil) as? [String: Any],
               let entitlements = root["Entitlements"] as? [String: Any],
               root["ExpirationDate"] is Date else { throw ProfileError.invalid }
+        // Values remain in memory only for the optional local comparison.
+        entitlementSink?(entitlements)
         // Do not export UDIDs, certificate blobs, raw entitlement values, or account identifiers.
         let appID = (entitlements["application-identifier"] as? String).flatMap { value -> String? in
             guard let dot = value.firstIndex(of: ".") else { return nil }
