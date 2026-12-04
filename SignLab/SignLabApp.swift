@@ -159,6 +159,10 @@ struct Dashboard: View {
                 if let hash = p.profileSHA256 {
                     DisclosureGroup("Profile file SHA-256") { Text(hash).font(.caption.monospaced()).textSelection(.enabled) }
                 }
+                if let present = p.derProfilePresent {
+                    LabeledContent("Nested DER profile", value: present ? "Present; not authenticated" : "Not detected")
+                    if let count = p.derProfileByteCount { LabeledContent("DER profile bytes", value: String(count)) }
+                }
                 Text(p.verification).font(.footnote).foregroundStyle(.secondary)
             }
         }
@@ -230,7 +234,21 @@ struct Dashboard: View {
                 LabeledContent("CPU", value: s.architecture)
                 LabeledContent("Signature metadata", value: s.signaturePresent ? "Present" : "Not present")
                 if let n = s.signatureBytes { LabeledContent("Signature size", value: "\(n) bytes") }
-                LabeledContent("DER entitlements", value: s.derEntitlementsPresent.map { $0 ? "Present; not decoded" : "Not present" } ?? "Unavailable")
+                LabeledContent("DER entitlements", value: s.derEntitlementInspection?.status ?? (s.derEntitlementsPresent.map { $0 ? "Present; not decoded" : "Not present" } ?? "Unavailable"))
+                if let inspection = s.derEntitlementInspection {
+                    DisclosureGroup("DER and XML entitlement comparison") {
+                        if let keys = inspection.keys { keysView(keys) }
+                        if let comparison = inspection.xmlComparison {
+                            ForEach(comparison, id: \.key) { result in
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(result.key).font(.caption.monospaced())
+                                    Text(result.status).font(.footnote)
+                                }
+                            }
+                        }
+                        Text("Read-only comparison of supported static encodings. No raw values are exported. Not a runtime entitlement or launch authorization verdict.").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 if let k = s.xmlEntitlementKeys {
                     DisclosureGroup("Signed XML entitlement keys (\(k.count))") { keysView(k) }
                     if let p = profile, p.source == "SignLab embedded profile" {
@@ -578,7 +596,7 @@ struct Dashboard: View {
     }
     private func makeReport() -> DiagnosticReport {
         let now = Date()
-        var report = DiagnosticReport(schemaVersion: 12, capturedAt: now, osVersion: UIDevice.current.systemVersion, model: UIDevice.current.model, bundleIdentifier: bundleID, version: appVersion, profile: profile, profileStatus: status, device: device, signature: signature, signatureStatus: signatureStatus, persistenceMarker: persistenceMarker.isEmpty ? nil : persistenceMarker, persistenceMarkerCreatedAt: persistenceMarkerTime > 0 && !persistenceMarker.isEmpty ? Date(timeIntervalSince1970: persistenceMarkerTime) : nil)
+        var report = DiagnosticReport(schemaVersion: 13, capturedAt: now, osVersion: UIDevice.current.systemVersion, model: UIDevice.current.model, bundleIdentifier: bundleID, version: appVersion, profile: profile, profileStatus: status, device: device, signature: signature, signatureStatus: signatureStatus, persistenceMarker: persistenceMarker.isEmpty ? nil : persistenceMarker, persistenceMarkerCreatedAt: persistenceMarkerTime > 0 && !persistenceMarker.isEmpty ? Date(timeIntervalSince1970: persistenceMarkerTime) : nil)
         report.lifecycle = LifecycleInspector.inspect(profile, at: now)
         report.renewalComparison = RenewalInspector.compare(current: report, history: reports)
         report.signingHealth = SigningHealthInspector.inspect(report)
