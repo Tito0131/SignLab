@@ -19,3 +19,54 @@ for invalid in [Data(), Data([0x30,0x80,0,0]), Data(cms.dropLast()), Data(repeat
     do { _ = try ProfileInspector.inspect(invalid, source: "bad"); fatalError("Accepted malformed input") } catch { }
 }
 print("Profile extraction, privacy and malformed input tests passed.")
+
+// Synthetic certificate metadata fixture; it is deliberately not a trusted certificate.
+let name = tlv(0x30, tlv(0x31, tlv(0x30, tlv(0x06, [0x55,0x04,0x03]) + tlv(0x0c, Array("Test Issuer".utf8)))))
+let dates = tlv(0x30, tlv(0x17, Array("261203000000Z".utf8)) + tlv(0x18, Array("20271203000000Z".utf8)))
+let fakeCert = Data(tlv(0x30, tlv(0x30, tlv(0x02, [1]) + tlv(0x30, []) + name + dates)))
+let c = try CertificateInspector.metadata(fakeCert)
+precondition(c.2 == "Test Issuer" && c.1.timeIntervalSince(c.0) == 365*86400)
+precondition(CertificateInspector.inspect(Data([0])).notAfter == nil)
+
+func word(_ v: UInt32, big: Bool = false) -> [UInt8] {
+    let a = (0..<4).map { UInt8(truncatingIfNeeded: v >> ($0 * 8)) }
+    return big ? Array(a.reversed()) : a
+}
+func words(_ v: [UInt32], big: Bool = false) -> [UInt8] { v.flatMap { word($0, big: big) } }
+let xml = try PropertyListSerialization.data(fromPropertyList: ["get-task-allow": true, "application-identifier":"PRIVATE.VALUE"], format: .xml, options: 0)
+let blob = words([0xfade7171, UInt32(xml.count + 8)], big: true) + Array(xml)
+let superblob = words([0xfade0cc0, UInt32(20 + blob.count), 1, 5, 20], big: true) + blob
+let header = words([0xfeedfacf, 0x0100000c, 0, 2, 1, 16, 0, 0])
+let executable = Data(header + words([0x1d, 16, 48, UInt32(superblob.count)]) + superblob)
+let signature = try ExecutableInspector.inspect(executable)
+precondition(signature.signaturePresent && signature.xmlEntitlementKeys == ["application-identifier", "get-task-allow"] && signature.derEntitlementsPresent == false)
+let signatureJSON = String(decoding: try JSONEncoder().encode(signature), as: UTF8.self)
+precondition(!signatureJSON.contains("PRIVATE.VALUE"))
+for invalid in [Data(), Data(executable.dropLast()), Data(header + words([0x1d, 16, UInt32.max, 100])), Data(header + words([0x1d, 0, 48, 12]))] {
+    do { _ = try ExecutableInspector.inspect(invalid); fatalError("Accepted malformed executable") } catch { }
+}
+let unsigned = try ExecutableInspector.inspect(Data(words([0xfeedfacf, 0x0100000c, 0, 2, 0, 0, 0, 0])))
+precondition(!unsigned.signaturePresent && unsigned.xmlEntitlementKeys == nil)
+let baseline = Data("""
+{"schemaVersion":1,"capturedAt":"2026-12-04T02:16:10Z","model":"iPhone","osVersion":"27.2.1","bundleIdentifier":"example.signlab","version":"0.0.1","profileStatus":"Metadata only","profile":{"certificateCount":1,"deviceCount":1,"entitlementKeys":["get-task-allow"],"source":"SignLab embedded profile","verification":"Metadata only","expiration":"2026-12-11T02:15:08Z"}}
+""".utf8)
+let old = try ResearchStore.importReport(baseline)
+precondition(old.profile?.certificateCount == 1 && old.profile?.certificates == nil && old.signature == nil)
+let new = DiagnosticReport(schemaVersion: 2, capturedAt: old.capturedAt.addingTimeInterval(60), osVersion: old.osVersion, model: old.model, bundleIdentifier: old.bundleIdentifier, version: "0.0.2", profile: p, profileStatus: "Test", device: nil, signature: signature, signatureStatus: "Test")
+let changes = ResearchComparison.compare(old, new)
+precondition(changes.first { $0.field == "SignLab version" }?.changed == true)
+precondition(changes.first { $0.field == "Signed XML entitlement keys" }?.changed == false)
+precondition(ResearchStore.adding(old, to: [old]).count == 1)
+let roundTrip = try ResearchStore.importReport(ResearchStore.encoder().encode(new))
+precondition(roundTrip.signature?.xmlEntitlementKeys == signature.xmlEntitlementKeys)
+if CommandLine.arguments.count > 1 {
+    let actual = try ResearchStore.importReport(Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
+    precondition(actual.schemaVersion == 1 && actual.version == "0.0.1")
+    print("Actual 0.0.1 baseline import passed (not bundled).")
+}
+if CommandLine.arguments.count > 2 {
+    let actualCertificate = try CertificateInspector.metadata(Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])))
+    precondition(actualCertificate.2 == "SignLab Test CA" && actualCertificate.1 > actualCertificate.0)
+    print("Real X.509 certificate metadata passed.")
+}
+print("Certificate metadata, Mach-O metadata, malformed input, baseline import, comparison and report round-trip tests passed.")
