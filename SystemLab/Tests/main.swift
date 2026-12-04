@@ -1,0 +1,20 @@
+import Foundation
+
+let report = LabDiagnostics.capture()
+precondition(report.schemaVersion == 1)
+precondition(report.pointerWidthBits == 64)
+precondition(report.pageSizeBytes > 0)
+precondition(report.processorCount >= 1)
+precondition(report.activeProcessorCount >= 1)
+precondition(report.physicalMemoryBytes > 0)
+precondition(report.uptimeSeconds >= 0)
+precondition(report.ownScratchFileRoundTrip)
+let data = try LabDiagnostics.json(report)
+let decoder = JSONDecoder()
+decoder.dateDecodingStrategy = .iso8601
+let restored = try decoder.decode(LabReport.self, from: data)
+precondition(restored.architecture == report.architecture)
+precondition(restored.ownProcessID == report.ownProcessID)
+let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+precondition(!LabDiagnostics.scratchTest(directory: missing))
+print("SystemLab public diagnostics and JSON round-trip tests passed.")
