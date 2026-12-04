@@ -34,3 +34,6 @@ Displays the platform's descriptive trust error and bounded metadata (issuer, va
 
 ## 0.0.7
 Adds read-only bounded certificate inventory for the executable's CMS signature, separate from provisioning CMS and developer certificate lists. Displays issuer, validity, fingerprints and informational fingerprint intersection for the installed app. Does not identify or authenticate the signer, modify trust settings, or verify CMS authenticity. Schema 7 accepts previous reports. No signing or policy changes.
+
+## 0.0.8
+Adds a separate, read-only basic X.509 comparison for developer certificates matching the embedded profile by fingerprint. The executable CMS certificate entries serve only as untrusted in-memory chain candidates. System default trust anchors remain unchanged, network fetching remains disabled, and no certificates are installed. Results do not authenticate the CMS signer, validate executable launch authorization, or change signing behavior. Schema 8 accepts prior reports. The original leaf-only trust evaluation remains intact for comparison.
