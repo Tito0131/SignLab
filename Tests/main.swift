@@ -155,3 +155,24 @@ precondition(inventorySix.members?.first?.sha256?.count == 64)
 let diagnosticSix = DiagnosticReport(schemaVersion: 6, capturedAt: experiment.capturedAt, osVersion: experiment.osVersion, model: experiment.model, bundleIdentifier: experiment.bundleIdentifier, version: "0.0.6", profile: p, profileStatus: "test", device: nil, signature: nil, signatureStatus: nil)
 precondition(try! ResearchStore.importReport(ResearchStore.encoder().encode(diagnosticSix)).schemaVersion == 6)
 print("Bounded CMS inventory metadata and schema 6 round-trip passed.")
+
+
+let detachedEnc = tlv(0x30, tlv(0x06, oid + [1]))
+let detachedBody = tlv(0x02, [1]) + tlv(0x31, []) + detachedEnc + tlv(0xa0, Array(fakeCert)) + tlv(0x31, [])
+let detachedCMS = Data(tlv(0x30, tlv(0x06, oid + [2]) + tlv(0xa0, tlv(0x30, detachedBody))))
+let detachedInventory = try ProfileInspector.detachedCMSInventory(detachedCMS)
+precondition(detachedInventory.x509ChoiceCount == 1)
+precondition(detachedInventory.members?.first?.issuer == "Test Issuer")
+do {
+    _ = try ProfileInspector.detachedCMSInventory(Data(detachedCMS.dropLast()))
+    fatalError("Accepted truncated detached CMS")
+} catch { }
+let cmsWrapper = words([0xfade0b01, UInt32(detachedCMS.count + 8)], big: true) + Array(detachedCMS)
+let cmsSuperblob = words([0xfade0cc0, UInt32(20 + cmsWrapper.count), 1, 0x10000, 20], big: true) + cmsWrapper
+let cmsExecutable = Data(header + words([0x1d, 16, 48, UInt32(cmsSuperblob.count)]) + cmsSuperblob)
+let cmsSignature = try ExecutableInspector.inspect(cmsExecutable)
+precondition(cmsSignature.executableCMSInventory?.x509ChoiceCount == 1)
+let diagnosticSeven = DiagnosticReport(schemaVersion: 7, capturedAt: experiment.capturedAt, osVersion: experiment.osVersion, model: experiment.model, bundleIdentifier: experiment.bundleIdentifier, version: "0.0.7", profile: p, profileStatus: "test", device: nil, signature: cmsSignature, signatureStatus: "test")
+let decodedSeven = try ResearchStore.importReport(ResearchStore.encoder().encode(diagnosticSeven))
+precondition(decodedSeven.signature?.executableCMSInventory?.members?.first?.issuer == "Test Issuer")
+print("Detached CMS inventory, executable wrapper and schema 7 round-trip tests passed.")
