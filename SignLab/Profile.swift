@@ -20,6 +20,8 @@ struct ProfileSummary: Codable {
     let certificates: [CertificateSummary]?
     var profileSHA256: String? = nil
     var cmsCertificateInventory: CMSCertificateInventory? = nil
+    var derProfilePresent: Bool? = nil
+    var derProfileByteCount: Int? = nil
 }
 
 struct CMSCertificateInventory: Codable {
@@ -152,6 +154,6 @@ enum ProfileInspector {
             entitlementKeys: entitlements.keys.sorted(), developmentDebugging: entitlements["get-task-allow"] as? Bool,
             allDevices: root["ProvisionsAllDevices"] as? Bool, source: source,
             verification: "Profile CMS authenticity not verified; certificate trust results are separate.",
-            profileUUID: root["UUID"] as? String, classification: classification, certificates: Array(certs.prefix(16)).map(CertificateInspector.inspect), profileSHA256: profileHash, cmsCertificateInventory: certificateInventory(signed))
+            profileUUID: root["UUID"] as? String, classification: classification, certificates: Array(certs.prefix(16)).map(CertificateInspector.inspect), profileSHA256: profileHash, cmsCertificateInventory: certificateInventory(signed), derProfilePresent: root["DER-Encoded-Profile"] is Data, derProfileByteCount: (root["DER-Encoded-Profile"] as? Data)?.count)
     }
 }
