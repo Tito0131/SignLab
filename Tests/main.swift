@@ -176,3 +176,23 @@ let diagnosticSeven = DiagnosticReport(schemaVersion: 7, capturedAt: experiment.
 let decodedSeven = try ResearchStore.importReport(ResearchStore.encoder().encode(diagnosticSeven))
 precondition(decodedSeven.signature?.executableCMSInventory?.members?.first?.issuer == "Test Issuer")
 print("Detached CMS inventory, executable wrapper and schema 7 round-trip tests passed.")
+
+
+var capturedCerts: [Data] = []
+let inventoryEight = try ProfileInspector.detachedCMSInventory(detachedCMS) { capturedCerts.append($0) }
+precondition(inventoryEight.x509ChoiceCount == 1 && capturedCerts == [fakeCert])
+let notMatched = try ExecutableInspector.inspect(cmsExecutable, developerCertificateFingerprints: ["not-a-real-fingerprint"])
+precondition(notMatched.matchedDeveloperCertificateChecks?.isEmpty == true)
+precondition(cmsSignature.matchedDeveloperCertificateChecks == nil)
+#if canImport(CryptoKit)
+let fakeFingerprint = CertificateInspector.inventoryMember(fakeCert).sha256!
+let matched = try ExecutableInspector.inspect(cmsExecutable, developerCertificateFingerprints: [fakeFingerprint])
+precondition(matched.matchedDeveloperCertificateChecks?.count == 1)
+precondition(matched.matchedDeveloperCertificateChecks?.first?.sha256 == fakeFingerprint)
+// A synthetic certificate must never become trusted merely by being supplied in CMS.
+precondition(matched.matchedDeveloperCertificateChecks?.first?.offlineChain?.trusted != true)
+#endif
+let diagnosticEight = DiagnosticReport(schemaVersion: 8, capturedAt: experiment.capturedAt, osVersion: experiment.osVersion, model: experiment.model, bundleIdentifier: experiment.bundleIdentifier, version: "0.0.8", profile: p, profileStatus: "test", device: nil, signature: notMatched, signatureStatus: "test")
+let decodedEight = try ResearchStore.importReport(ResearchStore.encoder().encode(diagnosticEight))
+precondition(decodedEight.signature?.matchedDeveloperCertificateChecks?.isEmpty == true)
+print("In-memory CMS candidate extraction, fingerprint selection and schema 8 compatibility tests passed.")
