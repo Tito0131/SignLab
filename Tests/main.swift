@@ -356,7 +356,8 @@ print("CMS subset, malformed-input handling and schema 14 compatibility tests pa
 
 #if canImport(Security) && canImport(CryptoKit)
 precondition(CMSInspector.inspect(Data([0x30, 0x80])).evaluationStage == "ContentInfo")
-precondition(incompleteFourteen.evaluationStage == "Certificate set")
+// The inventory-only fixture has an empty digest algorithm set, so evaluation stops before certificates.
+precondition(incompleteFourteen.evaluationStage == "Digest algorithm set", "Unexpected CMS stage: \(incompleteFourteen.evaluationStage ?? "nil")")
 #endif
 let reportFifteen = DiagnosticReport(schemaVersion: 15, capturedAt: issueEleven, osVersion: "test", model: "iPhone", bundleIdentifier: "example.signlab", version: "0.0.15", profile: p, profileStatus: "test", device: nil, signature: signatureThirteen, signatureStatus: "test")
 let decodedFifteen = try ResearchStore.importReport(ResearchStore.encoder().encode(reportFifteen))
