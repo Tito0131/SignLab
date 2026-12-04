@@ -106,13 +106,21 @@ print("Schema 3 persistence and previous report compatibility tests passed.")
 
 #if canImport(CryptoKit)
 // Synthetic metadata fixture, not a trusted signature.
-var legacyDirectory = Data(words([0xfade0c02, 188, 0x20001, 0, 148, 0, 5, 2, 4097], big: true))
+let legacyHeaderBytes = 44
+let legacyHashBytes = 20
+let legacySpecialCount = 5
+let legacyCodeCount = 2
+let legacyHashOffset = legacyHeaderBytes + legacySpecialCount * legacyHashBytes
+let legacyLength = legacyHashOffset + legacyCodeCount * legacyHashBytes
+var legacyDirectory = Data(words([0xfade0c02, UInt32(legacyLength), 0x20001, 0, UInt32(legacyHashOffset), 0, UInt32(legacySpecialCount), UInt32(legacyCodeCount), UInt32(sampleCode.count)], big: true))
 legacyDirectory.append(contentsOf: [20, 1, 0, 12])
 legacyDirectory.append(contentsOf: words([0], big: true))
 legacyDirectory.append(contentsOf: Insecure.SHA1.hash(data: Data(blob)))
 legacyDirectory.append(Data(repeating: 0, count: 80))
 legacyDirectory.append(contentsOf: Insecure.SHA1.hash(data: sampleCode.prefix(4096)))
 legacyDirectory.append(contentsOf: Insecure.SHA1.hash(data: sampleCode.suffix(1)))
+precondition(legacyDirectory.count == legacyLength, "SHA-1 fixture length mismatch")
+FileHandle.standardError.write(Data("Running SHA-1 fixture consistency checks\n".utf8))
 let legacy = try CodeDirectoryInspector.inspect(legacyDirectory, executable: sampleCode, signatureStart: sampleCode.count, cmsPresent: false, containerSlot: 0x1000, entitlementBlobs: [5: Data(blob)])
 precondition(legacy.matchingCodeSlots == 2 && legacy.hashAlgorithm == "SHA-1" && legacy.containerSlot == 0x1000)
 precondition(legacy.entitlementSlotChecks?.first { $0.slot == 5 }?.status == "Matches")
