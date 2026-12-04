@@ -29,6 +29,8 @@ struct Dashboard: View {
     @State private var busy = false
     @State private var initialized = false
     @State private var confirmClear = false
+    @AppStorage("SignLab.persistenceMarker.v1") private var persistenceMarker = ""
+    @AppStorage("SignLab.persistenceMarkerDate.v1") private var persistenceMarkerTime = 0.0
     private var appVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown" }
     private var bundleID: String { Bundle.main.bundleIdentifier ?? "Unknown" }
     private var device: DeviceSummary {
@@ -50,6 +52,7 @@ struct Dashboard: View {
                 provisioningSection
                 certificateSection
                 signatureSection
+                renewalSection
                 researchSection
                 Section("Research limitations") {
                     Text("Read-only, offline diagnostics. No signing, renewal, device pairing or system modifications. Profile CMS authenticity and effective runtime entitlements are not verified. Exports include bundle IDs, profile UUIDs and fingerprints; review before sharing.").font(.footnote).foregroundStyle(.secondary)
@@ -146,6 +149,9 @@ struct Dashboard: View {
                 LabeledContent("Debug entitlement", value: p.developmentDebugging.map { $0 ? "Yes" : "No" } ?? "Not specified")
                 LabeledContent("All devices", value: p.allDevices.map { $0 ? "Yes" : "No" } ?? "Not specified")
                 DisclosureGroup("Profile entitlement keys (\(p.entitlementKeys.count))") { keysView(p.entitlementKeys) }
+                if let hash = p.profileSHA256 {
+                    DisclosureGroup("Profile file SHA-256") { Text(hash).font(.caption.monospaced()).textSelection(.enabled) }
+                }
                 Text(p.verification).font(.footnote).foregroundStyle(.secondary)
             }
         }
@@ -193,7 +199,41 @@ struct Dashboard: View {
                     }
                 } else { Text("XML entitlement list unavailable; this does not establish that there are no entitlements.").font(.footnote) }
                 if let hash = s.executableSHA256 { DisclosureGroup("Executable SHA-256") { Text(hash).font(.caption.monospaced()).textSelection(.enabled) } }
+                if let cd = s.codeDirectory {
+                    DisclosureGroup("Primary CodeDirectory") {
+                        LabeledContent("Format version", value: cd.formatVersion)
+                        LabeledContent("Hash algorithm", value: cd.hashAlgorithm)
+                        LabeledContent("Code slots", value: String(cd.codeSlotCount))
+                        LabeledContent("Declared signed bytes", value: String(cd.signedByteCount))
+                        if let size = cd.pageSizeBytes { LabeledContent("Page size", value: "\(size) bytes") }
+                        if let matching = cd.matchingCodeSlots {
+                            LabeledContent("Matching code hashes", value: "\(matching) / \(cd.codeSlotCount)")
+                        }
+                        LabeledContent("CMS container", value: cd.cmsContainerPresent ? "Present; not verified" : "Not detected")
+                        Text(cd.integrityStatus).font(.footnote)
+                        Text("A match checks consistency only, not Apple's trust or launch authorization.").font(.caption).foregroundStyle(.secondary)
+                    }
+                } else { Text("Primary CodeDirectory analysis unavailable.").font(.footnote) }
                 Text(s.verification).font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+    private var renewalSection: some View {
+        Section("Controlled renewal experiment") {
+            Text("Create a local test marker, export a baseline, then renew the exact same IPA using your normal signing app. Reopen SignLab and inspect again. Do not delete the application.").font(.footnote)
+            if persistenceMarker.isEmpty {
+                LabeledContent("Local test marker", value: "Not created")
+                Button("Create persistence test marker") {
+                    persistenceMarkerTime = Date().timeIntervalSince1970
+                    persistenceMarker = UUID().uuidString
+                }
+            } else {
+                LabeledContent("Local test marker", value: "Present")
+                Text(persistenceMarker).font(.caption.monospaced()).textSelection(.enabled)
+                if persistenceMarkerTime > 0 {
+                    LabeledContent("Created", value: displayDate(Date(timeIntervalSince1970: persistenceMarkerTime)))
+                }
+                Text("This random app-local marker is included in diagnostic exports. It is not a hardware or account identifier.").font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -263,7 +303,7 @@ struct Dashboard: View {
         }
     }
     private func makeReport() -> DiagnosticReport {
-        DiagnosticReport(schemaVersion: 2, capturedAt: .now, osVersion: UIDevice.current.systemVersion, model: UIDevice.current.model, bundleIdentifier: bundleID, version: appVersion, profile: profile, profileStatus: status, device: device, signature: signature, signatureStatus: signatureStatus)
+        DiagnosticReport(schemaVersion: 3, capturedAt: .now, osVersion: UIDevice.current.systemVersion, model: UIDevice.current.model, bundleIdentifier: bundleID, version: appVersion, profile: profile, profileStatus: status, device: device, signature: signature, signatureStatus: signatureStatus, persistenceMarker: persistenceMarker.isEmpty ? nil : persistenceMarker, persistenceMarkerCreatedAt: persistenceMarkerTime > 0 && !persistenceMarker.isEmpty ? Date(timeIntervalSince1970: persistenceMarkerTime) : nil)
     }
     private func store(_ report: DiagnosticReport) {
         guard historyAvailable else { return }
