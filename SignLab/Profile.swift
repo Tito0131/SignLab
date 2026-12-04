@@ -63,7 +63,7 @@ struct DERReader {
 enum ProfileInspector {
     // CMS CertificateSet choices are untrusted metadata. This does not
     // identify the signer, validate a chain, or authenticate the payload.
-    static func certificateInventory(_ reader: DERReader) -> CMSCertificateInventory {
+    static func certificateInventory(_ reader: DERReader, certificateSink: ((Data) -> Void)? = nil) -> CMSCertificateInventory {
         var signed = reader
         guard signed.offset < signed.bytes.count, signed.bytes[signed.offset] == 0xa0 else {
             return CMSCertificateInventory(x509ChoiceCount: 0, otherChoiceCount: 0, status: "CertificateSet not present")
@@ -81,7 +81,9 @@ enum ProfileInspector {
                 if tag == 0x30 {
                     x509 += 1
                     if members.count < 16 && set.offset - start <= 1024 * 1024 {
-                        members.append(CertificateInspector.inventoryMember(Data(set.bytes[start..<set.offset])))
+                        let certificate = Data(set.bytes[start..<set.offset])
+                        members.append(CertificateInspector.inventoryMember(certificate))
+                        certificateSink?(certificate)
                     }
                 } else { other += 1 }
             }
@@ -92,7 +94,7 @@ enum ProfileInspector {
     }
     // Detached CMS content is supported here for inventory only. No signer,
     // signed attributes, certificate trust or signature is authenticated.
-    static func detachedCMSInventory(_ data: Data) throws -> CMSCertificateInventory {
+    static func detachedCMSInventory(_ data: Data, certificateSink: ((Data) -> Void)? = nil) throws -> CMSCertificateInventory {
         guard data.count <= 8 * 1024 * 1024 else { throw ProfileError.tooLarge }
         var outer = DERReader(bytes: Array(data))
         var content = DERReader(bytes: try outer.node(0x30))
@@ -107,7 +109,7 @@ enum ProfileInspector {
         guard try encapsulated.node(0x06) == [0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x07,0x01] else { throw ProfileError.invalid }
         if encapsulated.offset < encapsulated.bytes.count { _ = try encapsulated.node(0xa0) }
         guard encapsulated.offset == encapsulated.bytes.count else { throw ProfileError.invalid }
-        return certificateInventory(signed)
+        return certificateInventory(signed, certificateSink: certificateSink)
     }
     static func inspect(_ data: Data, source: String) throws -> ProfileSummary {
         guard data.count <= 8 * 1024 * 1024 else { throw ProfileError.tooLarge }
