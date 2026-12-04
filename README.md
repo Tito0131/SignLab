@@ -43,3 +43,6 @@ Adds read-only, in-memory comparison of the installed app's embedded profile and
 
 ## 0.0.10
 Adds exact SHA-256 fingerprints of bytes preceding the executable signature region and of the signature region itself, plus byte counts before and after that region. These read-only diagnostics distinguish region changes during normal renewal without normalizing or modifying Mach-O headers. Schema 10 supports earlier reports. Same-IPA renewal may change headers as well as signature bytes. No CMS authenticity or permanent signing claims.
+
+## 0.0.11
+Adds a date-only lifecycle simulation with seven fixed scenarios around profile expiration, actual metadata date status, and automatic comparison with a previous distinct embedded-profile snapshot (same app version preferred). Exports schema 11 with optional lifecycle and renewal evidence, preserving compatibility with earlier reports. Simulation does not modify the device clock, pass simulated dates to trust APIs, renew profiles, or test iOS launch enforcement. Imported reports remain unverified; comparison of matching versions does not independently prove identical IPA input. CMS authenticity verification and DER value decoding are deferred. Retain 0.0.10 and its exported baseline if conducting genuine expiry research; installing any newly signed update can reset that experiment.
