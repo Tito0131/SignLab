@@ -237,6 +237,19 @@ struct Dashboard: View {
                     }
                 } else { Text("XML entitlement list unavailable; this does not establish that there are no entitlements.").font(.footnote) }
                 if let hash = s.executableSHA256 { DisclosureGroup("Executable SHA-256") { Text(hash).font(.caption.monospaced()).textSelection(.enabled) } }
+                if let prefixHash = s.preSignatureSHA256 {
+                    DisclosureGroup("Renewal region fingerprints") {
+                        if let count = s.preSignatureByteCount { LabeledContent("Pre-signature bytes", value: String(count)) }
+                        Text("Pre-signature SHA-256").font(.caption)
+                        Text(prefixHash).font(.caption.monospaced()).textSelection(.enabled)
+                        if let hash = s.signatureRegionSHA256 {
+                            Text("Signature region SHA-256").font(.caption)
+                            Text(hash).font(.caption.monospaced()).textSelection(.enabled)
+                        }
+                        if let count = s.trailingByteCount { LabeledContent("Bytes after signature region", value: String(count)) }
+                        Text("Exact on-disk region fingerprints; signing may also change Mach-O headers. Matching regions do not establish CMS authenticity or authorization.").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 if let cd = s.codeDirectory {
                     DisclosureGroup("Primary CodeDirectory") {
                         LabeledContent("Format version", value: cd.formatVersion)
@@ -430,7 +443,7 @@ struct Dashboard: View {
         }
     }
     private func makeReport() -> DiagnosticReport {
-        DiagnosticReport(schemaVersion: 9, capturedAt: .now, osVersion: UIDevice.current.systemVersion, model: UIDevice.current.model, bundleIdentifier: bundleID, version: appVersion, profile: profile, profileStatus: status, device: device, signature: signature, signatureStatus: signatureStatus, persistenceMarker: persistenceMarker.isEmpty ? nil : persistenceMarker, persistenceMarkerCreatedAt: persistenceMarkerTime > 0 && !persistenceMarker.isEmpty ? Date(timeIntervalSince1970: persistenceMarkerTime) : nil)
+        DiagnosticReport(schemaVersion: 10, capturedAt: .now, osVersion: UIDevice.current.systemVersion, model: UIDevice.current.model, bundleIdentifier: bundleID, version: appVersion, profile: profile, profileStatus: status, device: device, signature: signature, signatureStatus: signatureStatus, persistenceMarker: persistenceMarker.isEmpty ? nil : persistenceMarker, persistenceMarkerCreatedAt: persistenceMarkerTime > 0 && !persistenceMarker.isEmpty ? Date(timeIntervalSince1970: persistenceMarkerTime) : nil)
     }
     private func store(_ report: DiagnosticReport) {
         guard historyAvailable else { return }
