@@ -161,6 +161,7 @@ struct SignatureSummary: Codable {
     var signatureRegionSHA256: String? = nil
     var trailingByteCount: Int? = nil
     var derEntitlementInspection: DEREntitlementInspection? = nil
+    var cmsCheck: CMSCheck? = nil
 }
 
 struct EntitlementValueComparison: Codable {
@@ -434,6 +435,8 @@ enum ExecutableInspector {
         var valueComparison: [EntitlementValueComparison]? = nil
         var xmlValues: [String: Any]? = nil
         var derInspection: DEREntitlementInspection? = nil
+        var cmsPayload: Data? = nil
+        var cmsCheck: CMSCheck? = nil
         var directorySummary: CodeDirectorySummary? = nil
         if let r = range {
             let start = r.lowerBound
@@ -461,6 +464,7 @@ enum ExecutableInspector {
                         do {
                             guard len <= 8 * 1024 * 1024 + 8 else { throw ProfileError.tooLarge }
                             let payload = Data(data[(data.startIndex+blob+8)..<(data.startIndex+blob+len)])
+                            cmsPayload = payload
                             var certificates: [Data] = []
                             executableCMSInventory = try ProfileInspector.detachedCMSInventory(payload) { certificate in
                                 certificates.append(certificate)
@@ -501,6 +505,9 @@ enum ExecutableInspector {
                 derInspection = DEREntitlementInspector.inspect(Data(blob.dropFirst(8)), xml: xmlValues)
             }
             if let directory = primaryDirectory {
+                if let payload = cmsPayload {
+                    cmsCheck = CMSInspector.inspect(payload, detached: directory, allowedFingerprints: developerCertificateFingerprints)
+                }
                 // Keep the existing XML metadata available even if the optional
                 // consistency check cannot interpret a newer directory layout.
                 directorySummary = try? CodeDirectoryInspector.inspect(directory, executable: data, signatureStart: start, cmsPresent: cmsPresent, entitlementBlobs: entitlementBlobs)
@@ -519,7 +526,7 @@ enum ExecutableInspector {
             signatureRegionHash = SHA256.hash(data: data[(data.startIndex+r.lowerBound)..<(data.startIndex+r.upperBound)]).map { String(format: "%02x", $0) }.joined()
         }
         #endif
-        return SignatureSummary(format: "Mach-O 64-bit", architecture: arch, signaturePresent: range != nil, signatureBytes: range?.count, xmlEntitlementKeys: keys, derEntitlementsPresent: der, executableSHA256: hash, verification: "Static metadata and limited CodeDirectory and entitlement blob consistency only; CMS authenticity, full signature integrity and effective runtime entitlements not verified.", codeDirectory: directorySummary, alternateCodeDirectories: range == nil ? nil : alternateSummaries, alternateDirectoryFailures: range == nil ? nil : alternateFailures, executableCMSInventory: executableCMSInventory, executableCMSInventoryStatus: cmsInventoryStatus, matchedDeveloperCertificateChecks: matchedDeveloperChecks, entitlementValueComparison: valueComparison, preSignatureSHA256: preSignatureHash, preSignatureByteCount: range?.lowerBound, signatureRegionSHA256: signatureRegionHash, trailingByteCount: range.map { data.count - $0.upperBound }, derEntitlementInspection: derInspection)
+        return SignatureSummary(format: "Mach-O 64-bit", architecture: arch, signaturePresent: range != nil, signatureBytes: range?.count, xmlEntitlementKeys: keys, derEntitlementsPresent: der, executableSHA256: hash, verification: "Static metadata and limited CodeDirectory and entitlement blob consistency only; CMS authenticity, full signature integrity and effective runtime entitlements not verified.", codeDirectory: directorySummary, alternateCodeDirectories: range == nil ? nil : alternateSummaries, alternateDirectoryFailures: range == nil ? nil : alternateFailures, executableCMSInventory: executableCMSInventory, executableCMSInventoryStatus: cmsInventoryStatus, matchedDeveloperCertificateChecks: matchedDeveloperChecks, entitlementValueComparison: valueComparison, preSignatureSHA256: preSignatureHash, preSignatureByteCount: range?.lowerBound, signatureRegionSHA256: signatureRegionHash, trailingByteCount: range.map { data.count - $0.upperBound }, derEntitlementInspection: derInspection, cmsCheck: cmsCheck)
     }
 }
 
@@ -752,7 +759,7 @@ enum ResearchStore {
     static func importReport(_ data: Data) throws -> DiagnosticReport {
         guard data.count <= maxReportBytes else { throw ProfileError.tooLarge }
         let r = try decoder().decode(DiagnosticReport.self, from: data)
-        guard (1...13).contains(r.schemaVersion), r.capturedAt.timeIntervalSince1970.isFinite else { throw ProfileError.invalid }
+        guard (1...14).contains(r.schemaVersion), r.capturedAt.timeIntervalSince1970.isFinite else { throw ProfileError.invalid }
         return r
     }
     static func adding(_ r: DiagnosticReport, to existing: [DiagnosticReport]) -> [DiagnosticReport] {
