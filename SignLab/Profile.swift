@@ -12,12 +12,15 @@ struct ProfileSummary: Codable {
     let allDevices: Bool?
     let source: String
     let verification: String
+    let profileUUID: String?
+    let classification: String?
+    let certificates: [CertificateSummary]?
 }
 
 enum ProfileError: LocalizedError {
     case invalid, tooLarge
     var errorDescription: String? {
-        switch self { case .invalid: return "Unsupported or malformed provisioning profile."; case .tooLarge: return "Profile exceeds the 8 MB inspection limit." }
+        switch self { case .invalid: return "Unsupported or malformed provisioning profile."; case .tooLarge: return "Input exceeds the supported inspection limit." }
     }
 }
 
@@ -69,12 +72,18 @@ enum ProfileInspector {
             guard let dot = value.firstIndex(of: ".") else { return nil }
             return String(value[value.index(after: dot)...])
         }
+        let devices = (root["ProvisionedDevices"] as? [String])?.count ?? 0
+        let allDevices = root["ProvisionsAllDevices"] as? Bool ?? false
+        let debugging = entitlements["get-task-allow"] as? Bool
+        let classification = debugging == true ? "Development (inferred)" : allDevices ? "All-device distribution (inferred)" : devices > 0 ? "Device-limited distribution (inferred)" : "Other or unknown distribution"
+        let certs = (root["DeveloperCertificates"] as? [Data]) ?? []
         return ProfileSummary(name: root["Name"] as? String, creation: root["CreationDate"] as? Date,
             expiration: root["ExpirationDate"] as? Date, appIdentifier: appID,
             deviceCount: (root["ProvisionedDevices"] as? [String])?.count ?? 0,
             certificateCount: (root["DeveloperCertificates"] as? [Data])?.count ?? 0,
             entitlementKeys: entitlements.keys.sorted(), developmentDebugging: entitlements["get-task-allow"] as? Bool,
             allDevices: root["ProvisionsAllDevices"] as? Bool, source: source,
-            verification: "Metadata only; CMS signature and certificate trust not verified.")
+            verification: "Profile CMS authenticity not verified; certificate trust results are separate.",
+            profileUUID: root["UUID"] as? String, classification: classification, certificates: Array(certs.prefix(16)).map(CertificateInspector.inspect))
     }
 }
