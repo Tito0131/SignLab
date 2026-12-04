@@ -37,3 +37,6 @@ Adds read-only bounded certificate inventory for the executable's CMS signature,
 
 ## 0.0.8
 Adds a separate, read-only basic X.509 comparison for developer certificates matching the embedded profile by fingerprint. The executable CMS certificate entries serve only as untrusted in-memory chain candidates. System default trust anchors remain unchanged, network fetching remains disabled, and no certificates are installed. Results do not authenticate the CMS signer, validate executable launch authorization, or change signing behavior. Schema 8 accepts prior reports. The original leaf-only trust evaluation remains intact for comparison.
+
+## 0.0.9
+Adds read-only, in-memory comparison of the installed app's embedded profile and XML entitlement property-list values. Reports names and exact equality status, never raw values. Differences may be legitimate; this is not entitlement authorization, wildcard evaluation, DER decoding or CMS verification. Schema 9 accepts earlier reports. Preserve the same IPA for a controlled legitimate renewal experiment.
