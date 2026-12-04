@@ -305,6 +305,23 @@ struct Dashboard: View {
                 } else if let message = s.executableCMSInventoryStatus {
                     Text(message).font(.footnote)
                 }
+                if let checks = s.matchedDeveloperCertificateChecks {
+                    DisclosureGroup("Offline certificate chain comparison") {
+                        if checks.isEmpty { Text("No matching developer certificate found in executable CMS.").font(.footnote) }
+                        ForEach(Array(checks.enumerated()), id: \.offset) { entry in
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(entry.element.localTrust).font(.subheadline)
+                                if let chain = entry.element.offlineChain {
+                                    LabeledContent("Evaluated chain certificates", value: String(chain.evaluatedCertificateCount))
+                                    if let error = chain.errorMessage { Text(error).font(.footnote) }
+                                    if let code = chain.errorCode { LabeledContent("Trust error", value: String(code)) }
+                                }
+                                Text(entry.element.sha256 ?? "Fingerprint unavailable").font(.caption.monospaced()).textSelection(.enabled)
+                            }
+                        }
+                        Text("Matches the installed app's embedded profile certificate by fingerprint. CMS entries are supplied as untrusted candidates only; default system anchors remain unchanged. This is basic X.509 validation, not CMS authentication or iOS launch authorization.").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 Text(s.verification).font(.footnote).foregroundStyle(.secondary)
             }
         }
@@ -374,7 +391,11 @@ struct Dashboard: View {
                     catch { ps = error.localizedDescription }
                 }
                 if let url = exe {
-                    do { s = try ExecutableInspector.inspect(ResearchStore.boundedRead(url, limit: ExecutableInspector.maxBytes)); ss = "Static signature metadata extracted." }
+                    do {
+                        let fingerprints = Set(p?.certificates?.compactMap(\.sha256) ?? [])
+                        s = try ExecutableInspector.inspect(ResearchStore.boundedRead(url, limit: ExecutableInspector.maxBytes), developerCertificateFingerprints: fingerprints)
+                        ss = "Static signature metadata extracted."
+                    }
                     catch { ss = "Signature inspection unavailable: \(error.localizedDescription)" }
                 }
                 return (p, ps, s, ss)
@@ -394,7 +415,7 @@ struct Dashboard: View {
         }
     }
     private func makeReport() -> DiagnosticReport {
-        DiagnosticReport(schemaVersion: 7, capturedAt: .now, osVersion: UIDevice.current.systemVersion, model: UIDevice.current.model, bundleIdentifier: bundleID, version: appVersion, profile: profile, profileStatus: status, device: device, signature: signature, signatureStatus: signatureStatus, persistenceMarker: persistenceMarker.isEmpty ? nil : persistenceMarker, persistenceMarkerCreatedAt: persistenceMarkerTime > 0 && !persistenceMarker.isEmpty ? Date(timeIntervalSince1970: persistenceMarkerTime) : nil)
+        DiagnosticReport(schemaVersion: 8, capturedAt: .now, osVersion: UIDevice.current.systemVersion, model: UIDevice.current.model, bundleIdentifier: bundleID, version: appVersion, profile: profile, profileStatus: status, device: device, signature: signature, signatureStatus: signatureStatus, persistenceMarker: persistenceMarker.isEmpty ? nil : persistenceMarker, persistenceMarkerCreatedAt: persistenceMarkerTime > 0 && !persistenceMarker.isEmpty ? Date(timeIntervalSince1970: persistenceMarkerTime) : nil)
     }
     private func store(_ report: DiagnosticReport) {
         guard historyAvailable else { return }
