@@ -19,6 +19,13 @@ struct ProfileSummary: Codable {
     let classification: String?
     let certificates: [CertificateSummary]?
     var profileSHA256: String? = nil
+    var cmsCertificateInventory: CMSCertificateInventory? = nil
+}
+
+struct CMSCertificateInventory: Codable {
+    let x509ChoiceCount: Int
+    let otherChoiceCount: Int
+    let status: String
 }
 
 enum ProfileError: LocalizedError {
@@ -53,6 +60,28 @@ struct DERReader {
 }
 
 enum ProfileInspector {
+    // CMS CertificateSet choices are untrusted metadata. This does not
+    // identify the signer, validate a chain, or authenticate the payload.
+    static func certificateInventory(_ reader: DERReader) -> CMSCertificateInventory {
+        var signed = reader
+        guard signed.offset < signed.bytes.count, signed.bytes[signed.offset] == 0xa0 else {
+            return CMSCertificateInventory(x509ChoiceCount: 0, otherChoiceCount: 0, status: "CertificateSet not present")
+        }
+        var x509 = 0, other = 0
+        do {
+            var set = DERReader(bytes: try signed.node(0xa0))
+            while set.offset < set.bytes.count {
+                guard x509 + other < 128 else { throw ProfileError.tooLarge }
+                let tag = set.bytes[set.offset]
+                guard tag == 0x30 || (0xa0...0xa3).contains(tag) else { throw ProfileError.invalid }
+                _ = try set.node(tag)
+                if tag == 0x30 { x509 += 1 } else { other += 1 }
+            }
+            return CMSCertificateInventory(x509ChoiceCount: x509, otherChoiceCount: other, status: "Unverified certificate choices inventoried")
+        } catch {
+            return CMSCertificateInventory(x509ChoiceCount: x509, otherChoiceCount: other, status: "Partial or malformed certificate inventory")
+        }
+    }
     static func inspect(_ data: Data, source: String) throws -> ProfileSummary {
         guard data.count <= 8 * 1024 * 1024 else { throw ProfileError.tooLarge }
         var outer = DERReader(bytes: Array(data))
@@ -92,6 +121,6 @@ enum ProfileInspector {
             entitlementKeys: entitlements.keys.sorted(), developmentDebugging: entitlements["get-task-allow"] as? Bool,
             allDevices: root["ProvisionsAllDevices"] as? Bool, source: source,
             verification: "Profile CMS authenticity not verified; certificate trust results are separate.",
-            profileUUID: root["UUID"] as? String, classification: classification, certificates: Array(certs.prefix(16)).map(CertificateInspector.inspect), profileSHA256: profileHash)
+            profileUUID: root["UUID"] as? String, classification: classification, certificates: Array(certs.prefix(16)).map(CertificateInspector.inspect), profileSHA256: profileHash, cmsCertificateInventory: certificateInventory(signed))
     }
 }
